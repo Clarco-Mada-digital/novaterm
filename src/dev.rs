@@ -1591,7 +1591,8 @@ impl NovaApp {
         let radius = self.window_radius();
         let fill = self.panel_fill();
         let mut tab = if self.config.dev_right_changes { RightTab::Changes } else { RightTab::Files };
-        let tab_bar = self.tab_bar_visible();
+        // Boutons Fichiers / Changements déjà dans la barre de titre ou celle des onglets ?
+        let tab_bar = self.title_bar_visible() || self.tab_bar_visible();
         let n_changes = self.dev.git.as_ref().filter(|g| Some(g.root.as_path()) == space).map(|g| g.changes.len());
         let resp = egui::SidePanel::right("dev_right")
             .resizable(true)
