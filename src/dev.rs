@@ -1311,7 +1311,7 @@ impl NovaApp {
 
     /// Les deux colonnes (avant la barre d'onglets : elles prennent toute la hauteur).
     pub(super) fn render_dev_panels(&mut self, ctx: &egui::Context, time: f64) {
-        if !self.config.dev_mode || self.quake {
+        if !self.config.dev_mode {
             return;
         }
         let space = self.active_space();
@@ -2326,7 +2326,7 @@ impl NovaApp {
 
     /// Bandeau au-dessus du terminal : programme, dossier et branche.
     pub(super) fn render_dev_header(&mut self, ctx: &egui::Context, time: f64) {
-        if !self.config.dev_mode || self.quake {
+        if !self.config.dev_mode {
             return;
         }
         let Some(id) = self.focused_id() else { return };

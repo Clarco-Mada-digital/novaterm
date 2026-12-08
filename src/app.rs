@@ -3213,7 +3213,7 @@ impl NovaApp {
                 }
             }
         }
-        let dev = self.config.dev_mode && !self.quake && mode == PaletteMode::All;
+        let dev = self.config.dev_mode && mode == PaletteMode::All;
         if dev && !query.trim().is_empty() {
             out.extend(self.dev_palette_items(query));
         }
@@ -3543,7 +3543,7 @@ impl NovaApp {
     fn tab_title(&self, index: usize) -> String {
         let tab = &self.tabs[index];
         let title = tab.title.clone().unwrap_or_else(|| {
-            if self.config.dev_mode && !self.quake {
+            if self.config.dev_mode {
                 self.dev_pane_label(tab.focused)
             } else {
                 self.pane_title(tab.focused)
@@ -3582,7 +3582,7 @@ impl NovaApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     // Boutons des colonnes : dans la barre de titre si elle est là (toute la largeur).
-                    let dev_bar = self.config.dev_mode && !self.quake && !self.title_bar_visible();
+                    let dev_bar = self.config.dev_mode && !self.title_bar_visible();
                     if dev_bar && self.dev_left_toggle(ui, fg) {
                         actions.push(Action::ToggleDevLeft);
                     }
@@ -3663,7 +3663,7 @@ impl NovaApp {
                         }
                         ui.add_space(2.0);
                     }
-                    if self.config.dev_mode && !self.quake {
+                    if self.config.dev_mode {
                         ui.menu_button(egui::RichText::new("+").color(fg), |ui| self.dev_plus_menu(ui))
                             .response
                             .on_hover_text(t("Nouveau terminal ou agent d'IA"));
@@ -3765,7 +3765,7 @@ impl NovaApp {
             &[&self.bindings.first_shortcut(Action::CommandPalette), &self.bindings.first_shortcut(Action::Help)],
         );
         let radius = self.window_radius();
-        let dev = self.config.dev_mode && !self.quake;
+        let dev = self.config.dev_mode;
         let cr = CornerRadius {
             nw: 0,
             ne: 0,
@@ -4428,7 +4428,7 @@ impl NovaApp {
         let mut close = false;
         let screen = ctx.screen_rect();
         let width = (screen.width() - 40.0).clamp(240.0, 600.0);
-        let dev = self.config.dev_mode && !self.quake;
+        let dev = self.config.dev_mode;
         let hint = match mode {
             PaletteMode::All if dev => t("Fichier du projet, Space, action ou commande à lancer…  (↑ ↓ Entrée, Échap)"),
             PaletteMode::All => t("Commande, snippet, profil ou « thème … »  (↑ ↓ Entrée, Échap)"),
