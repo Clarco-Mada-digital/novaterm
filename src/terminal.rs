@@ -191,7 +191,8 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub fn spawn(cols: usize, rows: usize, config: &Config, cwd: Option<PathBuf>, ctx: egui::Context) -> anyhow::Result<Self> {
+    /// `env` : variables ajoutées pour le shell (identifiant du panneau…).
+    pub fn spawn(cols: usize, rows: usize, config: &Config, cwd: Option<PathBuf>, env: &[(&str, String)], ctx: egui::Context) -> anyhow::Result<Self> {
         let system = native_pty_system();
         let size = PtySize { rows: rows as u16, cols: cols as u16, pixel_width: 0, pixel_height: 0 };
         let pair = system.openpty(size)?;
@@ -219,6 +220,9 @@ impl Pane {
         cmd.env("TERM_PROGRAM", "NovaTerm");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
         for (k, v) in &launch.env {
+            cmd.env(k, v);
+        }
+        for (k, v) in env {
             cmd.env(k, v);
         }
         if let Some(dir) = cwd {

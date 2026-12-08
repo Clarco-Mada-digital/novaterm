@@ -209,6 +209,39 @@ impl AutoSave {
     }
 }
 
+/// Ce que les agents d'IA peuvent faire dans NovaTerm (serveur MCP `novaterm --mcp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentControl {
+    /// Rien n'écoute : les agents ne peuvent rien faire.
+    Off,
+    /// Lister et lire les terminaux, sans rien lancer.
+    ReadOnly,
+    /// Chaque action (ouvrir, lancer, taper, fermer) demande votre accord.
+    Ask,
+    /// Les agents agissent seuls (chaque action est signalée).
+    Free,
+}
+
+impl AgentControl {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => t("Désactivé"),
+            Self::ReadOnly => t("Lecture seule"),
+            Self::Ask => t("Demander avant chaque action"),
+            Self::Free => t("Libre"),
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            Self::Off => t("Les agents ne peuvent pas piloter NovaTerm."),
+            Self::ReadOnly => t("Les agents peuvent lister les terminaux et lire leur contenu, sans rien lancer."),
+            Self::Ask => t("Chaque action (ouvrir un terminal, lancer une commande, taper, fermer) affiche une demande que vous acceptez ou refusez."),
+            Self::Free => t("Les agents agissent sans demander. Chaque action est signalée par une notification."),
+        }
+    }
+}
+
 /// Indentation insérée par Tab dans l'éditeur intégré.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IndentStyle {
@@ -353,6 +386,20 @@ pub struct Config {
     pub editor_final_newline: bool,
     /// Recharger tout seul un fichier modifié ailleurs (agent d'IA…).
     pub editor_auto_reload: bool,
+    /// Contrôle des terminaux par les agents d'IA (MCP). Jamais modifié par un import.
+    pub agent_control: AgentControl,
+    /// Les agents accèdent à tous les terminaux (sinon : seulement ceux qu'ils ont ouverts).
+    pub agent_control_all: bool,
+    /// Où s'ouvrent les terminaux demandés par un agent : à côté du sien (sinon : onglet).
+    pub agent_open_split: bool,
+    /// Machines distantes (ssh) : « utilisateur@hôte », « hôte:port » ou nom du ~/.ssh/config.
+    pub ssh_machines: Vec<String>,
+    /// Proposer aussi les hôtes de ~/.ssh/config.
+    pub ssh_config_hosts: bool,
+    /// Sessions qui survivent à la déconnexion (tmux sur la machine distante).
+    pub ssh_tmux: bool,
+    /// Machine des nouveaux terminaux du mode développeur ("" : cet ordinateur).
+    pub ssh_current: String,
 
     // --- Souris ---
     /// Le panneau sous la souris reçoit le focus.
@@ -587,6 +634,13 @@ impl Default for Config {
             editor_trim_trailing: false,
             editor_final_newline: false,
             editor_auto_reload: true,
+            agent_control: AgentControl::Off,
+            agent_control_all: false,
+            agent_open_split: false,
+            ssh_machines: Vec::new(),
+            ssh_config_hosts: true,
+            ssh_tmux: false,
+            ssh_current: String::new(),
             focus_follows_mouse: false,
             copy_on_select: false,
             middle_click_paste: true,

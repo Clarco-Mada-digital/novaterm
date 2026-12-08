@@ -868,3 +868,73 @@ Fichier trop gros pour être affiché	File too large to display
 Nom de fichier avec des caractères de contrôle : non inséré	File name contains control characters: not inserted
  — non inclus par sécurité : {}	 — not included for safety: {}
 ⚠ Non inclus (fichiers sensibles) : {}	⚠ Not included (sensitive files): {}
+Accès à tous mes terminaux	Access to all my terminals
+Agent	Agent
+Agent : {}	Agent: {}
+Ajouter	Add
+Ajouter une machine…	Add a machine…
+Aucun agent d'IA trouvé sur cet ordinateur (Paramètres → Mode développeur pour en ajouter).	No AI agent found on this computer (Settings → Developer mode to add one).
+Aucun dossier de travail	No working directory
+Aucun terminal accessible. Ouvrez-en un avec open_terminal (l'utilisateur n'a pas donné accès à ses propres terminaux).	No accessible terminal. Open one with open_terminal (the user has not given access to their own terminals).
+Autoriser	Allow
+Autres (OpenCode, Cursor, Cline…) : configuration JSON	Others (OpenCode, Cursor, Cline…): JSON configuration
+Avec tmux installé sur la machine, vos programmes (agents compris) continuent quand vous fermez l'onglet ou perdez la connexion ; vous les retrouvez au prochain terminal.	With tmux installed on the machine, your programs (agents included) keep running when you close the tab or lose the connection; you get them back in the next terminal.
+Cet ordinateur	This computer
+Chaque action (ouvrir un terminal, lancer une commande, taper, fermer) affiche une demande que vous acceptez ou refusez.	Each action (open a terminal, run a command, type, close) shows a request you accept or refuse.
+Collez la commande dans un terminal, puis relancez l'agent. Il demandera à NovaTerm ce qu'il veut faire, selon le niveau choisi ci-dessus.	Paste the command in a terminal, then restart the agent. It will ask NovaTerm for what it wants to do, according to the level chosen above.
+Commande	Command
+Commande vide	Empty command
+Connecter un agent (une seule fois)	Connect an agent (once)
+Contrôle par les agents (MCP)	Agent control (MCP)
+Contrôle par les agents : impossible d'ouvrir le canal local	Agent control: unable to open the local channel
+Contrôle par les agents désactivé	Agent control disabled
+Ctrl+C envoyé	Ctrl+C sent
+Demande annulée (NovaTerm fermé ou contrôle désactivé)	Request cancelled (NovaTerm closed or control disabled)
+Demander avant chaque action	Ask before each action
+Dossier introuvable (chemin absolu attendu) : {}	Folder not found (absolute path expected): {}
+Démarrage…	Starting…
+Fermer {}	Close {}
+Forme attendue : utilisateur@hôte, hôte:port ou un nom de ~/.ssh/config	Expected form: user@host, host:port or a name from ~/.ssh/config
+Garder les sessions ouvertes après déconnexion (tmux)	Keep sessions running after disconnecting (tmux)
+Interrompre (Ctrl+C) {}	Interrupt (Ctrl+C) {}
+Lancer dans {}	Run in {}
+Le terminal {} est occupé par « {} » : attendez, utilisez interrupt ou un autre terminal	Terminal {} is busy with “{}”: wait, use interrupt or another terminal
+Lecture seule	Read only
+Les agents agissent sans demander. Chaque action est signalée par une notification.	Agents act without asking. Each action is shown in a notification.
+Les agents d'IA (Claude Code, Codex, Gemini, OpenCode…) peuvent piloter NovaTerm : ouvrir un terminal pour des tests, un serveur ou un sous-agent, y lancer une commande et lire le résultat.	AI agents (Claude Code, Codex, Gemini, OpenCode…) can drive NovaTerm: open a terminal for tests, a server or a sub-agent, run a command in it and read the result.
+Les agents ne peuvent pas piloter NovaTerm.	Agents cannot drive NovaTerm.
+Les agents peuvent lister les terminaux et lire leur contenu, sans rien lancer.	Agents can list terminals and read their content, without running anything.
+Les prochaines actions des agents seront acceptées sans demander, jusqu'à ce que vous fermiez NovaTerm.	The next agent actions will be accepted without asking, until you close NovaTerm.
+Libre	Free
+Machine des nouveaux terminaux : cet ordinateur ou une machine distante (ssh)	Machine for new terminals: this computer or a remote machine (ssh)
+Machines (ssh)	Machines (ssh)
+Outil inconnu : {}	Unknown tool: {}
+Ouvrir un terminal	Open a terminal
+Ouvrir un terminal sur cette machine (ssh)	Open a terminal on this machine (ssh)
+Paramètre « terminal » manquant	Missing “terminal” parameter
+Pas de réponse de l'utilisateur à temps	No answer from the user in time
+Proposer aussi les hôtes de ~/.ssh/config	Also offer the hosts from ~/.ssh/config
+Prêt : les agents configurés peuvent se connecter.	Ready: configured agents can connect.
+Refuser (Échap)	Refuse (Esc)
+Refusé : NovaTerm est réglé en lecture seule pour les agents	Refused: NovaTerm is set to read-only for agents
+Refusé par l'utilisateur. Ne retentez pas sans lui demander.	Refused by the user. Do not retry without asking them.
+Seuls les terminaux ouverts par un agent peuvent être fermés	Only terminals opened by an agent can be closed
+Sinon, un agent ne voit que les terminaux ouverts par des agents. Vos terminaux peuvent afficher des mots de passe ou des clés : n'ouvrez l'accès qu'en connaissance de cause.	Otherwise, an agent only sees terminals opened by agents. Your terminals may show passwords or keys: only open access knowingly.
+Taper dans {}	Type in {}
+Terminal fermé	Terminal closed
+Terminal non accessible : seuls ceux ouverts par un agent le sont (réglage de l'utilisateur)	Terminal not accessible: only those opened by an agent are (user setting)
+Terminal ouvert par un agent	Terminal opened by an agent
+Terminal sur cet ordinateur	Terminal on this computer
+Terminal sur {}	Terminal on {}
+Terminal {} introuvable (voir list_terminals)	Terminal {} not found (see list_terminals)
+Texte envoyé	Text sent
+Toujours (jusqu'à la fermeture)	Always (until closing)
+Un agent	An agent
+Vos serveurs, VPS ou autres ordinateurs. Choisissez la machine en bas de la colonne de gauche : les nouveaux terminaux s'y ouvrent par ssh, avec vos clés et votre configuration ssh.	Your servers, VPS or other computers. Choose the machine at the bottom of the left sidebar: new terminals open there over ssh, with your keys and ssh configuration.
+{} : une seule ligne, sans caractère de contrôle	{}: a single line, without control characters
+{} autre(s) demande(s) en attente	{} other request(s) waiting
+{} demande votre accord	{} asks for your permission
+{} trop long	{} too long
+À côté de l'agent	Next to the agent
+Échec du lancement du shell	Failed to start the shell
+⚠ Un agent pourra lancer n'importe quelle commande sans vous demander.	⚠ An agent will be able to run any command without asking you.

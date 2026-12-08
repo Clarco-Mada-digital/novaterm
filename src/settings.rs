@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use egui::{Color32, Key, RichText};
 
 use crate::config::{
-    AcceptKey, AutoSave, AutoTheme, BadgeMode, BellMode, BlinkStyle, BroadcastScope, Config, CursorShape, IndentStyle, RestoreMode, RightClick, Snippet,
+    AcceptKey, AgentControl, AutoSave, AutoTheme, BadgeMode, BellMode, BlinkStyle, BroadcastScope, Config, CursorShape, IndentStyle, RestoreMode, RightClick, Snippet,
     StartDir,
 };
 use crate::links;
@@ -154,6 +154,8 @@ impl Page {
 #[derive(Default)]
 pub struct SettingsUi {
     pub page: Page,
+    /// Machine en cours de saisie (page Mode développeur).
+    pub ssh_new: String,
     /// Action dont on enregistre le prochain raccourci.
     pub capture: Option<Action>,
     /// Raccourci capturé par `raw_input_hook`, appliqué à la frame suivante.
@@ -196,6 +198,8 @@ pub struct SettingsInfo {
     pub suggest_conflict: bool,
     pub shell_name: String,
     pub tabs: usize,
+    /// Le canal du contrôle par les agents est ouvert.
+    pub agent_listening: bool,
 }
 
 /// Demandes de la fenêtre de paramètres à l'application.
@@ -386,7 +390,7 @@ fn body(
             Page::Quake => page_quake(ui, config, st, out),
             Page::Snippets => page_snippets(ui, config, bindings, out),
             Page::Shortcuts => page_shortcuts(ui, config, st, bindings),
-            Page::Dev => page_dev(ui, config, st, catalog, out),
+            Page::Dev => page_dev(ui, config, st, catalog, info, out),
             Page::Advanced => page_advanced(ui, config, st, out),
         }
     });
@@ -688,7 +692,19 @@ fn page_window(ui: &mut egui::Ui, config: &mut Config) {
     });
 }
 
-fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog: Option<&BTreeMap<String, FontEntry>>, out: &mut SettingsOut) {
+/// Programme à donner aux agents pour `--mcp` : le binaire console sous Windows.
+fn agent_exe() -> String {
+    let exe = crate::appimage::stable_exe().unwrap_or_else(|| PathBuf::from("novaterm"));
+    if cfg!(windows) {
+        let cli = exe.with_file_name("novaterm-cli.exe");
+        if cli.exists() {
+            return cli.display().to_string();
+        }
+    }
+    exe.display().to_string()
+}
+
+fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog: Option<&BTreeMap<String, FontEntry>>, info: &SettingsInfo, out: &mut SettingsOut) {
     card(ui, t("Disposition"), |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut config.dev_mode, false, t("Normale"));
@@ -828,6 +844,93 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
                 }
             });
         }
+    });
+    card(ui, t("Contrôle par les agents (MCP)"), |ui| {
+        hint(ui, t("Les agents d'IA (Claude Code, Codex, Gemini, OpenCode…) peuvent piloter NovaTerm : ouvrir un terminal pour des tests, un serveur ou un sous-agent, y lancer une commande et lire le résultat."));
+        egui::ComboBox::from_id_salt("agent_control").width(280.0).selected_text(config.agent_control.label()).show_ui(ui, |ui| {
+            for m in [AgentControl::Off, AgentControl::ReadOnly, AgentControl::Ask, AgentControl::Free] {
+                ui.selectable_value(&mut config.agent_control, m, m.label()).on_hover_text(m.help());
+            }
+        });
+        hint(ui, config.agent_control.help());
+        if config.agent_control == AgentControl::Free {
+            ui.label(RichText::new(t("⚠ Un agent pourra lancer n'importe quelle commande sans vous demander.")).small().color(Color32::from_rgb(230, 180, 80)));
+        }
+        if config.agent_control != AgentControl::Off {
+            let (dot, state) = if info.agent_listening { ("●", t("Prêt : les agents configurés peuvent se connecter.")) } else { ("○", t("Démarrage…")) };
+            ui.label(RichText::new(format!("{dot} {state}")).small());
+        }
+        ui.add_enabled_ui(config.agent_control != AgentControl::Off, |ui| {
+            ui.checkbox(&mut config.agent_control_all, t("Accès à tous mes terminaux"));
+            hint(ui, t("Sinon, un agent ne voit que les terminaux ouverts par des agents. Vos terminaux peuvent afficher des mots de passe ou des clés : n'ouvrez l'accès qu'en connaissance de cause."));
+            ui.horizontal(|ui| {
+                ui.label(t("Terminal ouvert par un agent"));
+                ui.selectable_value(&mut config.agent_open_split, false, t("Nouvel onglet"));
+                ui.selectable_value(&mut config.agent_open_split, true, t("À côté de l'agent"));
+            });
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new(t("Connecter un agent (une seule fois)")).strong());
+        let exe = agent_exe();
+        let q = if exe.contains(' ') { format!("\"{exe}\"") } else { exe.clone() };
+        let lines = [
+            ("Claude Code", format!("claude mcp add --scope user novaterm -- {q} --mcp")),
+            ("Codex", format!("codex mcp add novaterm -- {q} --mcp")),
+            ("Gemini CLI", format!("gemini mcp add --scope user novaterm {q} --mcp")),
+        ];
+        for (name, cmd) in &lines {
+            ui.horizontal(|ui| {
+                if ui.small_button(t("Copier")).clicked() {
+                    ui.ctx().copy_text(cmd.clone());
+                }
+                ui.label(RichText::new(*name).small().strong());
+                ui.add(egui::Label::new(RichText::new(cmd).monospace().small()).truncate());
+            });
+        }
+        let json = serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": { "novaterm": { "command": exe, "args": ["--mcp"] } } })).unwrap_or_default();
+        ui.horizontal(|ui| {
+            if ui.small_button(t("Copier")).clicked() {
+                ui.ctx().copy_text(json.clone());
+            }
+            ui.label(RichText::new(t("Autres (OpenCode, Cursor, Cline…) : configuration JSON")).small());
+        });
+        hint(ui, t("Collez la commande dans un terminal, puis relancez l'agent. Il demandera à NovaTerm ce qu'il veut faire, selon le niveau choisi ci-dessus."));
+    });
+    card(ui, t("Machines (ssh)"), |ui| {
+        hint(ui, t("Vos serveurs, VPS ou autres ordinateurs. Choisissez la machine en bas de la colonne de gauche : les nouveaux terminaux s'y ouvrent par ssh, avec vos clés et votre configuration ssh."));
+        let mut remove = None;
+        for (i, m) in config.ssh_machines.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.small_button("✖").on_hover_text(t("Retirer")).clicked() {
+                    remove = Some(i);
+                }
+                ui.label(RichText::new(m).monospace().small());
+            });
+        }
+        if let Some(i) = remove {
+            let m = config.ssh_machines.remove(i);
+            if config.ssh_current == m {
+                config.ssh_current.clear();
+            }
+        }
+        ui.horizontal(|ui| {
+            let resp = ui.add(egui::TextEdit::singleline(&mut st.ssh_new).hint_text("utilisateur@hôte:port").desired_width(220.0));
+            let ok = crate::ssh::valid(&st.ssh_new);
+            let add = ui.add_enabled(ok, egui::Button::new(t("Ajouter"))).clicked() || (ok && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if add {
+                let m = st.ssh_new.trim().to_string();
+                if !config.ssh_machines.contains(&m) {
+                    config.ssh_machines.push(m);
+                }
+                st.ssh_new.clear();
+            }
+            if !st.ssh_new.trim().is_empty() && !ok {
+                ui.label(RichText::new(t("Forme attendue : utilisateur@hôte, hôte:port ou un nom de ~/.ssh/config")).small().color(Color32::from_rgb(230, 120, 100)));
+            }
+        });
+        ui.checkbox(&mut config.ssh_config_hosts, t("Proposer aussi les hôtes de ~/.ssh/config"));
+        ui.checkbox(&mut config.ssh_tmux, t("Garder les sessions ouvertes après déconnexion (tmux)"));
+        hint(ui, t("Avec tmux installé sur la machine, vos programmes (agents compris) continuent quand vous fermez l'onglet ou perdez la connexion ; vous les retrouvez au prochain terminal."));
     });
     card(ui, t("Exporter / importer"), |ui| {
         hint(ui, t("Tous les réglages (dont ceux du mode développeur) dans un fichier, pour les sauvegarder ou les copier sur un autre ordinateur."));

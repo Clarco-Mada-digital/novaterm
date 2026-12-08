@@ -12,7 +12,13 @@
 use std::io::Write;
 use std::path::PathBuf;
 
+/// Serveur MCP (`--mcp`) : même code que `novaterm --mcp`, mais dans un vrai
+/// programme console, ce qu'attendent les agents d'IA sous Windows.
+#[path = "../mcp_client.rs"]
+mod mcp_client;
+
 const HELP: &str = "Usage : novaterm-cli --imgcat [--width N|N%|Npx] image…
+        novaterm-cli --mcp      (serveur MCP pour les agents d'IA)
         novaterm-cli <option de novaterm>
 
 Affiche une image dans le terminal : fichier local ou adresse https://.
@@ -132,6 +138,9 @@ fn main() {
     }
     if let Some(pos) = args.iter().position(|a| a == "--imgcat") {
         std::process::exit(imgcat(&args[pos + 1..]));
+    }
+    if args[0] == "--mcp" {
+        std::process::exit(mcp_client::serve_stdio());
     }
     // Tout le reste est l'affaire de novaterm : il hérite de notre console, et
         // nous l'attendons — ce que ni cmd ni PowerShell ne font pour une application fenêtrée.

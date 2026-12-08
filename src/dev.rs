@@ -118,6 +118,10 @@ struct SpacePicker {
 enum DevCmd {
     ActivateSpace(PathBuf),
     NewTerminal(PathBuf),
+    /// Terminal sur cet ordinateur, même si une machine distante est choisie.
+    NewLocalTerminal(PathBuf),
+    /// Choisir la machine des nouveaux terminaux ("" : cet ordinateur).
+    UseMachine(String),
     LaunchAgent(PathBuf, AgentDef),
     HideAgent(String),
     PinSpace(PathBuf),
@@ -148,8 +152,8 @@ enum DevCmd {
 
 pub(super) struct DevState {
     /// Panneau → (space, agent détecté).
-    pane_space: HashMap<u64, PathBuf>,
-    pane_agent: HashMap<u64, String>,
+    pub(super) pane_space: HashMap<u64, PathBuf>,
+    pub(super) pane_agent: HashMap<u64, String>,
     /// Programme au premier plan (s'il ne s'agit pas du shell).
     pane_fg: HashMap<u64, String>,
     /// Panneaux déjà examinés (un panneau sans dossier connu ne relance pas l'analyse).
@@ -160,6 +164,11 @@ pub(super) struct DevState {
     selected_file: Option<PathBuf>,
     agents: Vec<AgentDef>,
     agents_rx: Option<Receiver<Vec<AgentDef>>>,
+    /// Date de la dernière recherche des agents installés.
+    agents_at: f64,
+    /// Hôtes de ~/.ssh/config (relus à l'ouverture du menu des machines).
+    ssh_hosts: Vec<String>,
+    ssh_hosts_at: Option<f64>,
     agents_extra_sig: Option<String>,
     picker: Option<SpacePicker>,
     // --- git ---
@@ -206,6 +215,9 @@ impl DevState {
             selected_file: None,
             agents: Vec::new(),
             agents_rx: None,
+            agents_at: 0.0,
+            ssh_hosts: Vec::new(),
+            ssh_hosts_at: None,
             agents_extra_sig: None,
             picker: None,
             git: None,
@@ -760,6 +772,7 @@ impl NovaApp {
         if self.dev.agents_extra_sig.as_deref() != Some(self.config.dev_agents_extra.as_str()) {
             self.dev.agents_extra_sig = Some(self.config.dev_agents_extra.clone());
             self.dev.agents_rx = Some(detect_agents(self.config.dev_agents_extra.clone()));
+            self.dev.agents_at = time;
         }
         if let Some(rx) = &self.dev.file_index_rx {
             if let Ok(idx) = rx.try_recv() {
@@ -959,7 +972,7 @@ impl NovaApp {
         self.dev.git.as_ref().filter(|g| Some(&g.root) == space.as_ref()).map(|g| g.changes.len()).unwrap_or(0)
     }
 
-    fn agent_name(&self, bin: &str) -> String {
+    pub(super) fn agent_name(&self, bin: &str) -> String {
         self.dev
             .agents
             .iter()
@@ -994,6 +1007,28 @@ impl NovaApp {
         }
     }
 
+    /// Nouveau terminal sur la machine choisie (ssh), sinon sur cet ordinateur.
+    fn dev_new_terminal(&mut self, dir: PathBuf) {
+        let m = self.config.ssh_current.clone();
+        match (!m.is_empty()).then(|| crate::ssh::command(&m, self.config.ssh_tmux)).flatten() {
+            Some(cmd) => self.dev_open_tab(dir, Some(&cmd), Some(m)),
+            None => self.dev_open_tab(dir, None, None),
+        }
+    }
+
+    /// Machines proposées : celles ajoutées, puis celles de ~/.ssh/config.
+    fn dev_machines(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.config.ssh_machines.iter().filter(|m| crate::ssh::valid(m)).cloned().collect();
+        if self.config.ssh_config_hosts {
+            for h in &self.dev.ssh_hosts {
+                if !out.contains(h) {
+                    out.push(h.clone());
+                }
+            }
+        }
+        out
+    }
+
     fn shell_is_cmd(&self) -> bool {
         let shell = if self.config.shell.trim().is_empty() { platform::default_shell() } else { self.config.shell.clone() };
         program_of(&shell).is_some_and(|p| p == "cmd")
@@ -1016,7 +1051,18 @@ impl NovaApp {
                     self.dev.selected_change = None;
                     self.dev.diff = None;
                 }
-                DevCmd::NewTerminal(dir) => self.dev_open_tab(dir, None, None),
+                DevCmd::NewTerminal(dir) => self.dev_new_terminal(dir),
+                DevCmd::NewLocalTerminal(dir) => self.dev_open_tab(dir, None, None),
+                DevCmd::UseMachine(m) => {
+                    if self.config.ssh_current != m {
+                        self.config.ssh_current = m.clone();
+                        self.config_dirty = true;
+                    }
+                    if !m.is_empty() {
+                        let dir = self.dev_new_tab_dir().or_else(dirs::home_dir).unwrap_or_default();
+                        self.dev_new_terminal(dir);
+                    }
+                }
                 DevCmd::LaunchAgent(dir, a) => {
                     let name = a.name.clone();
                     self.dev_open_tab(dir, Some(&a.command), Some(name.clone()));
@@ -1310,6 +1356,18 @@ impl NovaApp {
                 Some((*id, self.agent_name(bin), sp, busy, since))
             })
             .collect();
+        // Terminaux ouverts par un agent (MCP) : tests, serveurs, sous-agents…
+        for (id, caller) in &self.agent_ctl.opened {
+            if self.dev.pane_agent.contains_key(id) {
+                continue;
+            }
+            let Some(p) = self.panes.get(id) else { continue };
+            let title = self.tabs.iter().find(|t| t.tree.contains(*id)).and_then(|t| t.title.clone()).unwrap_or_else(|| format!("◆ {}", t("Agent")));
+            let by = caller.and_then(|c| self.dev.pane_agent.get(&c)).map(|b| format!(" ({})", self.agent_name(b))).unwrap_or_default();
+            let busy = p.running.is_some() || p.last_output.elapsed().as_secs_f32() < 1.5;
+            let sp = self.dev.pane_space.get(id).map(|s| display_name(s)).unwrap_or_default();
+            running.push((*id, format!("{title}{by}"), sp, busy, p.last_output.elapsed().as_secs()));
+        }
         running.sort_by(|a, b| b.3.cmp(&a.3).then(a.4.cmp(&b.4)));
         if running.iter().any(|r| r.3) {
             ctx.request_repaint_after(Duration::from_millis(500));
@@ -1320,6 +1378,13 @@ impl NovaApp {
         let new_dir = self.dev_new_tab_dir();
         let palette_key = self.bindings.first_shortcut(Action::CommandPalette);
         let mut left_dy = 0.0;
+        let mut rescan = false;
+        let mut machines_open = false;
+        if self.dev.ssh_hosts_at.is_none() && self.config.ssh_config_hosts {
+            self.dev.ssh_hosts = crate::ssh::config_hosts();
+            self.dev.ssh_hosts_at = Some(time);
+        }
+        let machines = self.dev_machines();
         let resp = egui::SidePanel::left("dev_left")
             .resizable(true)
             .default_width(self.config.dev_left_width)
@@ -1432,16 +1497,22 @@ impl NovaApp {
                     ui.label(egui::RichText::new(format!("{}  {}", t("AGENTS"), running.len())).small().strong().color(dim));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.menu_button(egui::RichText::new("+").color(fg), |ui| {
+                            rescan = true;
                             agent_menu(ui, &agent_defs, new_dir.as_ref(), cmds);
                         })
                         .response
                         .on_hover_text(t("Lancer un agent d'IA dans ce Space"));
                     });
                 });
-                egui::ScrollArea::vertical().id_salt("dev_agents").auto_shrink([false, false]).show(ui, |ui| {
+                let machine_h = 34.0;
+                egui::ScrollArea::vertical()
+                    .id_salt("dev_agents")
+                    .max_height((ui.available_height() - machine_h).max(40.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                     if running.is_empty() {
                         let msg = if agent_defs.is_empty() {
-                            if self.dev.agents_rx.is_some() { t("Recherche des agents installés…") } else { t("Aucun agent d'IA trouvé sur cet ordinateur (Paramètres → Fenêtre pour en ajouter).") }
+                            if self.dev.agents_rx.is_some() { t("Recherche des agents installés…") } else { t("Aucun agent d'IA trouvé sur cet ordinateur (Paramètres → Mode développeur pour en ajouter).") }
                         } else {
                             t("Aucun agent lancé. « + » pour en démarrer un.")
                         };
@@ -1473,7 +1544,36 @@ impl NovaApp {
                         }
                     }
                 });
+                // Machine des nouveaux terminaux.
+                ui.separator();
+                let current = if self.config.ssh_current.is_empty() { t("Cet ordinateur").to_string() } else { self.config.ssh_current.clone() };
+                let menu = ui.menu_button(egui::RichText::new(format!("{}  {current}  ▾", if self.config.ssh_current.is_empty() { "▣" } else { "⇄" })).small().color(fg), |ui| {
+                    machines_open = true;
+                    if ui.selectable_label(self.config.ssh_current.is_empty(), t("Cet ordinateur")).clicked() {
+                        cmds.push(DevCmd::UseMachine(String::new()));
+                        ui.close_menu();
+                    }
+                    for m in &machines {
+                        if ui.selectable_label(self.config.ssh_current == *m, m).on_hover_text(t("Ouvrir un terminal sur cette machine (ssh)")).clicked() {
+                            cmds.push(DevCmd::UseMachine(m.clone()));
+                            ui.close_menu();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button(t("Ajouter une machine…")).clicked() {
+                        cmds.push(DevCmd::Settings);
+                        ui.close_menu();
+                    }
+                });
+                menu.response.on_hover_text(t("Machine des nouveaux terminaux : cet ordinateur ou une machine distante (ssh)"));
             });
+        if machines_open && self.dev.ssh_hosts_at.is_none_or(|at| time - at > 5.0) {
+            self.dev.ssh_hosts = crate::ssh::config_hosts();
+            self.dev.ssh_hosts_at = Some(time);
+        }
+        if rescan {
+            self.dev_rescan_agents();
+        }
         if left_dy != 0.0 {
             self.config.dev_left_split = (self.config.dev_left_split + left_dy).clamp(0.15, 0.85);
             self.config_dirty = true;
@@ -2246,17 +2346,36 @@ impl NovaApp {
         });
     }
 
+    /// Nouvelle recherche des agents installés (à l'ouverture d'un menu « + ») :
+    /// une IA installée pendant que NovaTerm est ouvert apparaît sans redémarrer.
+    fn dev_rescan_agents(&mut self) {
+        let time = self.ctx.input(|i| i.time);
+        if self.dev.agents_rx.is_none() && time - self.dev.agents_at > 5.0 {
+            self.dev.agents_at = time;
+            self.dev.agents_rx = Some(detect_agents(self.config.dev_agents_extra.clone()));
+        }
+    }
+
     /// Menu « + » de la barre d'onglets en mode développeur.
     pub(super) fn dev_plus_menu(&mut self, ui: &mut egui::Ui) {
+        self.dev_rescan_agents();
         let mut cmds = Vec::new();
         let dir = self.dev_new_tab_dir();
         let agents: Vec<AgentDef> = self.dev.agents.iter().filter(|a| !self.config.dev_agents_hidden.contains(&a.bin)).cloned().collect();
         let shortcut = self.bindings.first_shortcut(Action::NewTab);
-        if ui.button(format!(">_  {}    {shortcut}", t("Terminal"))).clicked() {
-            if let Some(d) = dir.clone() {
-                cmds.push(DevCmd::NewTerminal(d));
-            } else {
-                self.new_tab();
+        let remote = !self.config.ssh_current.is_empty();
+        let label = if remote { crate::i18n::tf("Terminal sur {}", &[&self.config.ssh_current]) } else { t("Terminal").to_string() };
+        if ui.button(format!(">_  {label}    {}", if remote { "" } else { shortcut.as_str() })).clicked() {
+            match dir.clone().or_else(dirs::home_dir) {
+                Some(d) => cmds.push(DevCmd::NewTerminal(d)),
+                None => self.new_tab(),
+            }
+            ui.close_menu();
+        }
+        if remote && ui.button(format!(">_  {}    {shortcut}", t("Terminal sur cet ordinateur"))).clicked() {
+            match dir.clone() {
+                Some(d) => cmds.push(DevCmd::NewLocalTerminal(d)),
+                None => self.new_tab(),
             }
             ui.close_menu();
         }

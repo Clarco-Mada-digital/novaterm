@@ -16,6 +16,7 @@ mod helpers;
 mod highlight;
 mod editor;
 mod ligatures;
+mod mcp_client;
 mod history;
 mod i18n;
 mod icon;
@@ -28,6 +29,7 @@ mod platform;
 mod quake;
 mod render;
 mod session;
+mod ssh;
 mod settings;
 mod shell;
 mod stream;
@@ -50,6 +52,7 @@ Options :
   --toggle             afficher / masquer le terminal rapide (à lier à un raccourci)
   --quake-shortcut TOUCHE   créer le raccourci du bureau (ex. F12, Ctrl+Alt+T)
   --quake-shortcut-remove   supprimer ce raccourci
+  --mcp                serveur MCP : les agents d'IA pilotent NovaTerm (à activer dans les paramètres)
   --imgcat FICHIER|URL afficher une image dans le terminal (--width N|N%|Npx)
   --explain «COMMANDE» expliquer une commande (pages man, tldr ; hors ligne)
   --check-update       vérifier si une nouvelle version est publiée
@@ -157,6 +160,11 @@ fn startup_command(args: &[String]) -> Option<String> {
 fn main() -> eframe::Result<()> {
     // Console masquée : les programmes console lancés ensuite s'y rattachent au
     // lieu d'ouvrir une fenêtre noire (shells des onglets, git, éditeur…).
+    // Serveur MCP pour les agents d'IA : parle sur l'entrée / la sortie standard,
+    // donc avant de toucher à la console.
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        std::process::exit(mcp_client::serve_stdio());
+    }
     #[cfg(windows)]
     win::hide_console();
     appimage::take_runtime_env();

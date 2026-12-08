@@ -131,6 +131,8 @@ struct Suggest {
 mod ai_panel;
 #[path = "dev.rs"]
 mod dev;
+#[path = "agent_ctl.rs"]
+mod agent_ctl;
 use ai_panel::{ai_input_id, AiPanel};
 
 /// Action déclenchée depuis la barre d'un bloc de commande.
@@ -387,6 +389,8 @@ pub struct NovaApp {
     ai: Option<AiPanel>,
     /// Mode développeur (colonnes Spaces / Fichiers / Changements).
     dev: dev::DevState,
+    /// Contrôle des terminaux par les agents d'IA (MCP).
+    agent_ctl: agent_ctl::AgentCtl,
     /// Ligatures (terminal et éditeur).
     ligatures: crate::ligatures::Ligatures,
     // --- Mises à jour ---
@@ -695,6 +699,7 @@ impl NovaApp {
             explain_open: false,
             ai: None,
             dev: dev::DevState::new(),
+            agent_ctl: Default::default(),
             ligatures: Default::default(),
             update_rx: None,
             update_info: None,
@@ -1250,6 +1255,12 @@ impl NovaApp {
         }
     }
 
+    /// Variables propres à chaque panneau : `novaterm --mcp`, lancé par un agent dans
+    /// ce panneau, sait ainsi à quelle fenêtre et à quel panneau il appartient.
+    fn pane_env(id: u64) -> [(&'static str, String); 2] {
+        [("NOVATERM_PANE_ID", id.to_string()), ("NOVATERM_INSTANCE", std::process::id().to_string())]
+    }
+
     fn spawn_pane(&mut self, cwd: Option<PathBuf>) -> Option<u64> {
         let size = self.spawn_size(None);
         self.spawn_pane_sized(cwd, size)
@@ -1258,7 +1269,7 @@ impl NovaApp {
     fn spawn_pane_sized(&mut self, cwd: Option<PathBuf>, (cols, rows): (usize, usize)) -> Option<u64> {
         let id = self.next_id;
         self.next_id += 1;
-        match Pane::spawn(cols, rows, &self.config, cwd, self.ctx.clone()) {
+        match Pane::spawn(cols, rows, &self.config, cwd, &Self::pane_env(id), self.ctx.clone()) {
             Ok(pane) => {
                 self.panes.insert(id, pane);
                 Some(id)
@@ -1275,7 +1286,7 @@ impl NovaApp {
     fn respawn(&mut self, id: u64) {
         let cwd = self.start_cwd().or_else(dirs::home_dir);
         let (cols, rows) = self.panes.get(&id).map(|p| (p.cols, p.rows)).unwrap_or((80, 24));
-        match Pane::spawn(cols, rows, &self.config, cwd, self.ctx.clone()) {
+        match Pane::spawn(cols, rows, &self.config, cwd, &Self::pane_env(id), self.ctx.clone()) {
             Ok(pane) => {
                 self.panes.insert(id, pane);
                 self.toast(t("Shell relancé"));
@@ -1455,7 +1466,10 @@ impl NovaApp {
 
     /// Met en place une configuration importée (la boucle habituelle applique
     /// ensuite thème, police et langue, comme pour « recharger »).
-    fn apply_imported_config(&mut self, config: Config) {
+    fn apply_imported_config(&mut self, mut config: Config) {
+        // Un fichier importé ne donne jamais la main aux agents : ce réglage reste le vôtre.
+        config.agent_control = self.config.agent_control;
+        config.agent_control_all = self.config.agent_control_all;
         self.config = config;
         self.config_dirty = true;
         self.toast(t("Configuration importée"));
@@ -4924,7 +4938,7 @@ impl eframe::App for NovaApp {
         let in_history = self.history_popup.is_some();
         let in_rename = self.rename.is_some();
         let in_ai = self.ai.is_some() && !in_palette;
-        let modal = self.confirm.is_some();
+        let modal = self.confirm.is_some() || self.agent_asking();
 
         let mut kept = Vec::with_capacity(raw.events.len());
         // egui-winit émet `Text` juste après le `Key` correspondant : si la touche a servi
@@ -4985,10 +4999,15 @@ impl eframe::App for NovaApp {
                         continue;
                     }
                     if modal {
-                        match key {
-                            Key::Enter => self.pending.push(Pending::Ui(UiCmd::ConfirmYes)),
-                            Key::Escape => self.pending.push(Pending::Ui(UiCmd::ConfirmNo)),
-                            _ => {}
+                        if self.confirm.is_some() {
+                            match key {
+                                Key::Enter => self.pending.push(Pending::Ui(UiCmd::ConfirmYes)),
+                                Key::Escape => self.pending.push(Pending::Ui(UiCmd::ConfirmNo)),
+                                _ => {}
+                            }
+                        } else if key == Key::Escape {
+                            // Demande d'un agent : Échap refuse ; aucune touche n'accepte.
+                            kept.push(ev);
                         }
                         continue;
                     }
@@ -5262,6 +5281,7 @@ impl eframe::App for NovaApp {
         self.render_appimage_offer(ctx);
         self.render_update_banner(ctx);
         self.dev_scan(time);
+        self.agent_ctl_poll();
         self.render_dev_panels(ctx, time);
         self.render_tab_bar(ctx);
         self.render_dev_header(ctx, time);
@@ -5289,6 +5309,7 @@ impl eframe::App for NovaApp {
                         self.config.shell.clone()
                     },
                     tabs: self.tabs.len(),
+                    agent_listening: self.agent_ctl.listening(),
                 }
             };
             settings::show(
@@ -5387,6 +5408,7 @@ impl eframe::App for NovaApp {
         self.render_rename(ctx);
         self.render_output_view(ctx);
         self.render_confirm(ctx);
+        self.render_agent_ask(ctx, time);
 
         if changed {
             ctx.request_repaint();
@@ -5397,6 +5419,7 @@ impl eframe::App for NovaApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.agent_ctl_stop();
         self.save_session();
         // Fichier de l'éditeur intégré : enregistré si l'enregistrement automatique est actif.
         if self.config.editor_autosave != crate::config::AutoSave::Off {
