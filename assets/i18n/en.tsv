@@ -720,3 +720,151 @@ Dossier personnel introuvable	Home folder not found
 Édition de la ligne : Ctrl+Retour efface le mot précédent, Ctrl+Suppr le mot suivant, Ctrl+Maj+Suppr toute la ligne. Fonctionne avec bash, zsh, fish, nu et PowerShell (cmd ne sait pas éditer par mot).	Line editing: Ctrl+Backspace deletes the previous word, Ctrl+Delete the next one, Ctrl+Shift+Delete the whole line. Works with bash, zsh, fish, nu and PowerShell (cmd has no word editing).
 ✨ suggestions : par le shell	✨ suggestions: from the shell
 ⚠ Le shell fournit déjà des suggestions (zsh-autosuggestions, prédiction PSReadLine…) :                  NovaTerm le laisse faire dans ce panneau.	⚠ The shell already provides suggestions (zsh-autosuggestions, PSReadLine prediction…): NovaTerm stands back in this pane.
+# Mode développeur
+AGENTS	AGENTS
+SPACES	SPACES
+Actualiser	Refresh
+Afficher / masquer les fichiers cachés	Show / hide hidden files
+Agents d'IA	AI agents
+Ajouter un Space	Add a Space
+Ajouter un Space (un dossier de projet)	Add a Space (a project folder)
+Ajouter un agent…	Add an agent…
+Ajouter « {} »	Add “{}”
+Aller dans ce dossier (cd)	Go to this folder (cd)
+Au travail (sortie récente)	Working (recent output)
+Aucun : les Spaces viennent des dossiers de vos onglets. « + » dans la colonne pour en ajouter.	None: Spaces come from your tabs' folders. Use “+” in the sidebar to add one.
+Aucun Space	No Space
+Aucun agent d'IA détecté	No AI agent found
+Aucun agent d'IA trouvé sur cet ordinateur (Paramètres → Fenêtre pour en ajouter).	No AI agent found on this computer (Settings → Window to add one).
+Aucun agent lancé. « + » pour en démarrer un.	No agent running. Use “+” to start one.
+Aucune différence textuelle	No textual difference
+Ce dossier n'est pas un dépôt git	This folder is not a git repository
+Changements	Changes
+Chemin copié	Path copied
+Choisissez le dossier d'un projet. Il restera dans la liste des Spaces.	Pick a project folder. It will stay in the Spaces list.
+Claude Code, Codex, OpenCode, Gemini, Copilot, Aider… sont détectés automatiquement. Ajoutez-en d'autres, un par ligne : « Nom = commande ».	Claude Code, Codex, OpenCode, Gemini, Copilot, Aider… are detected automatically. Add others, one per line: “Name = command”.
+Clic : ouvrir / fermer · clic droit : options	Click: expand / collapse · right-click: options
+Cliquez sur un fichier pour voir ses modifications.	Click a file to see its changes.
+Colonne de droite : fichiers et changements (Ctrl+Alt+G)	Right sidebar: files and changes (Ctrl+Alt+G)
+Colonne de gauche : Spaces et agents (Ctrl+Alt+B)	Left sidebar: Spaces and agents (Ctrl+Alt+B)
+Colonne de gauche : vos projets (Spaces) et les agents d'IA lancés. Colonne de droite : les fichiers du projet et ses changements git, avec commit. Raccourci par défaut : Ctrl+Maj+L.	Left sidebar: your projects (Spaces) and running AI agents. Right sidebar: the project's files and its git changes, with commit. Default shortcut: Ctrl+Shift+L.
+Commit	Commit
+Commit créé : {}	Committed: {}
+Commit de tous les changements ({})	Commit all changes ({})
+Commit des {} fichier(s) indexé(s)	Commit the {} staged file(s)
+Commit impossible : {}	Commit failed: {}
+Commit…	Committing…
+Copier le chemin	Copy path
+Disposition	Layout
+Dossier courant inconnu	Current folder unknown
+Dossier vide ou illisible	Empty or unreadable folder
+Double-clic : ouvrir · clic droit : insérer le chemin…	Double-click: open · right-click: insert path…
+Développeur	Developer
+Fichier binaire	Binary file
+Fichiers	Files
+Garder dans la liste	Keep in the list
+Inactif : attend peut-être votre réponse	Idle: may be waiting for your answer
+Indexé (git add)	Staged (git add)
+Insérer le chemin dans le terminal	Insert path into the terminal
+Lance « {} » dans un nouvel onglet · clic droit : masquer	Runs “{}” in a new tab · right-click: hide
+Lancer un agent	Start an agent
+Lancer un agent d'IA dans ce Space	Start an AI agent in this Space
+Lecture de git…	Reading git…
+Les colonnes suivent la transparence de la fenêtre (Apparence → Opacité).	Sidebars follow the window transparency (Appearance → Opacity).
+Masquer de cette liste	Hide from this list
+Masqués :	Hidden:
+Mode développeur	Developer mode
+Mode développeur (colonnes Spaces / Fichiers)	Developer mode (Spaces / Files sidebars)
+Mode développeur : afficher / masquer la colonne de droite	Developer mode: show / hide the right sidebar
+Mode développeur : afficher / masquer la colonne de gauche	Developer mode: show / hide the left sidebar
+Mode normal	Normal mode
+Montrer les fichiers cachés (.env, .github…)	Show hidden files (.env, .github…)
+N'afficher que les onglets du Space actif	Only show the active Space's tabs
+Non indexé	Not staged
+Normale	Normal
+Nouveau terminal ici	New terminal here
+Nouveau terminal ou agent d'IA	New terminal or AI agent
+Opacité des colonnes	Sidebar opacity
+Ouvrir le dossier	Open folder
+Paramètres → Fenêtre → Mode développeur	Settings → Window → Developer mode
+Recherche des agents installés…	Looking for installed agents…
+Retirer de la liste	Remove from the list
+Réafficher	Show again
+Space « {} » ajouté	Space “{}” added
+Spaces ajoutés	Added Spaces
+au travail	working
+{} fichier(s)	{} file(s)
+{} lancé	{} started
+Écrivez d'abord un message de commit	Write a commit message first
+✔ Rien à commiter, l'arbre de travail est propre	✔ Nothing to commit, working tree clean
+Message de commit (Ctrl+Entrée pour valider)	Commit message (Ctrl+Enter to commit)
+Afficher / masquer la colonne de gauche ({})	Show / hide the left sidebar ({})
+Changements git — cliquer à nouveau pour masquer ({})	Git changes — click again to hide ({})
+Fichiers du projet — cliquer à nouveau pour masquer ({})	Project files — click again to hide ({})
+Clic : ouvrir ici · clic droit : éditeur externe, insérer le chemin…	Click: open here · right-click: external editor, insert path…
+Enregistrement impossible : {}	Could not save: {}
+Fichier binaire : ouvrez-le avec une autre application	Binary file: open it with another application
+Fichier en lecture seule	Read-only file
+Fichier trop gros pour l'éditeur intégré ({} Mo)	File too large for the built-in editor ({} MB)
+Lecture seule (droits ou encodage non UTF-8)	Read-only (permissions or non-UTF-8 encoding)
+Modifications non enregistrées	Unsaved changes
+Modifié ailleurs (par un agent ?)	Changed elsewhere (by an agent?)
+Ne pas enregistrer	Don't save
+Ouvrir dans l'éditeur externe	Open in external editor
+Ouvrir ici (modifier)	Open here (edit)
+Recharger	Reload
+Retour aux fichiers	Back to files
+{} enregistré	{} saved
+Après un délai	After a delay
+Celle du fichier	The file's own
+Celle du terminal	Same as the terminal
+Clic sur un fichier	Clicking a file
+Colonnes Spaces / Fichiers / Changements, éditeur intégré, agents d'IA.	Spaces / Files / Changes sidebars, built-in editor, AI agents.
+Délai	Delay
+En quittant l'éditeur	When leaving the editor
+Enregistrement automatique	Auto save
+Espaces	Spaces
+Exporter / importer	Export / import
+Fichier du projet, Space, action ou commande à lancer…  (↑ ↓ Entrée, Échap)	Project file, Space, action or command to run…  (↑ ↓ Enter, Esc)
+Fichiers du projet, Spaces, actions ou commande à lancer	Project files, Spaces, actions or a command to run
+JetBrains Mono (intégrée), Fira Code, Cascadia Code ou Iosevka ont des ligatures.	JetBrains Mono (built-in), Fira Code, Cascadia Code or Iosevka have ligatures.
+L'éditeur externe se règle dans Liens & éditeur.	The external editor is set in Links & editor.
+La police doit en contenir : JetBrains Mono (intégrée), Fira Code, Cascadia Code, Iosevka… Texte normal seulement (ni gras ni italique).	The font must include them: JetBrains Mono (built-in), Fira Code, Cascadia Code, Iosevka… Regular text only (not bold or italic).
+Largeurs	Widths
+Ligatures	Ligatures
+Ligatures (->, =>, !=, >=… si la police en a)	Ligatures (->, =>, !=, >=… if the font has them)
+Ligatures aussi dans le terminal	Ligatures in the terminal too
+Ligatures dans le terminal (->, =>, !=, >=…)	Ligatures in the terminal (->, =>, !=, >=…)
+Non	No
+Numéros de ligne	Line numbers
+Ouvrir dans NovaTerm	Open in NovaTerm
+Recharger un fichier modifié ailleurs (agent d'IA…)	Reload a file changed elsewhere (AI agent…)
+Rechercher ou lancer	Search or run
+Retour automatique à la ligne	Word wrap
+Rétablir les réglages du mode développeur	Reset developer mode settings
+Si vous avez des modifications en cours, NovaTerm vous prévient au lieu d'écraser votre travail.	If you have unsaved changes, NovaTerm warns you instead of overwriting your work.
+Spaces et agents	Spaces and agents
+Supprimer les espaces en fin de ligne	Trim trailing whitespace
+Surligner la ligne du curseur	Highlight the cursor line
+Tabulations	Tabs
+Terminer le fichier par un retour à la ligne	End the file with a newline
+Touche Tab	Tab key
+Tous les réglages (dont ceux du mode développeur) dans un fichier, pour les sauvegarder ou les copier sur un autre ordinateur.	All settings (including developer mode) in one file, to back them up or copy them to another computer.
+Vos Spaces et agents ajoutés sont conservés.	Your added Spaces and agents are kept.
+Vous pouvez aussi tirer le bord d'une colonne avec la souris.	You can also drag a sidebar's edge with the mouse.
+Vue de droite	Right view
+dans le terminal	in the terminal
+développeur dev colonne sidebar space projet fichier arborescence git commit changement éditeur police taille ligature indentation tabulation enregistrement automatique agent ia claude codex	developer dev sidebar column space project file tree git commit changes editor font size ligature indentation tab auto save agent ai claude codex
+« En quittant l'éditeur » : dès que vous cliquez dans le terminal, changez de fichier ou de fenêtre.	“When leaving the editor”: as soon as you click in the terminal, switch file or switch window.
+Éditeur : affichage	Editor: display
+Éditeur : enregistrement	Editor: saving
+Éditeur : indentation	Editor: indentation
+Éditeur : police	Editor: font
+Éditeur externe	External editor
+›_ Lancer : {}	›_ Run: {}
+◆ Space : {}	◆ Space: {}
+Glisser pour redimensionner	Drag to resize
+Fichier trop gros pour être affiché	File too large to display
+Nom de fichier avec des caractères de contrôle : non inséré	File name contains control characters: not inserted
+ — non inclus par sécurité : {}	 — not included for safety: {}
+⚠ Non inclus (fichiers sensibles) : {}	⚠ Not included (sensitive files): {}

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use egui::{Color32, Key, RichText};
 
 use crate::config::{
-    AcceptKey, AutoTheme, BadgeMode, BellMode, BlinkStyle, BroadcastScope, Config, CursorShape, RestoreMode, RightClick, Snippet,
+    AcceptKey, AutoSave, AutoTheme, BadgeMode, BellMode, BlinkStyle, BroadcastScope, Config, CursorShape, IndentStyle, RestoreMode, RightClick, Snippet,
     StartDir,
 };
 use crate::links;
@@ -36,16 +36,18 @@ pub enum Page {
     Quake,
     Snippets,
     Shortcuts,
+    Dev,
     Advanced,
 }
 
 impl Page {
     /// Pages regroupées par thème (barre latérale).
-    const GROUPS: [(&'static str, &'static [Page]); 5] = [
+    const GROUPS: [(&'static str, &'static [Page]); 6] = [
         ("APPARENCE", &[Page::Appearance, Page::Font, Page::Cursor, Page::Window]),
         ("TERMINAL", &[Page::Terminal, Page::Mouse, Page::Shortcuts]),
         ("PRODUCTIVITÉ", &[Page::Suggestions, Page::Helpers, Page::Ai, Page::Blocks, Page::Links, Page::Snippets, Page::Images]),
         ("ORGANISATION", &[Page::Session, Page::Quake]),
+        ("DÉVELOPPEUR", &[Page::Dev]),
         ("SYSTÈME", &[Page::Advanced]),
     ];
 
@@ -67,6 +69,7 @@ impl Page {
             Page::Quake => "⬇",
             Page::Snippets => "▶",
             Page::Shortcuts => "⌨",
+            Page::Dev => "</>",
             Page::Advanced => "⚙",
         }
     }
@@ -89,6 +92,7 @@ impl Page {
             Page::Quake => t("Terminal rapide"),
             Page::Snippets => t("Snippets"),
             Page::Shortcuts => t("Raccourcis"),
+            Page::Dev => t("Mode développeur"),
             Page::Advanced => t("Avancé"),
         }
     }
@@ -111,6 +115,7 @@ impl Page {
             Page::Quake => t("Un terminal qui descend du haut de l'écran avec une seule touche."),
             Page::Snippets => t("Vos commandes favorites, accessibles depuis la palette."),
             Page::Shortcuts => t("Toutes les actions et leurs raccourcis, modifiables."),
+            Page::Dev => t("Colonnes Spaces / Fichiers / Changements, éditeur intégré, agents d'IA."),
             Page::Advanced => t("Dépannage et informations."),
         }
     }
@@ -134,6 +139,7 @@ impl Page {
             Page::Quake => t("quake rapide déroulant f12 raccourci global toggle"),
             Page::Snippets => t("snippet favori commande palette"),
             Page::Shortcuts => t("raccourci clavier touche keybinding"),
+            Page::Dev => t("développeur dev colonne sidebar space projet fichier arborescence git commit changement éditeur police taille ligature indentation tabulation enregistrement automatique agent ia claude codex"),
             Page::Advanced => t("dépannage police réinitialiser config version"),
         }
     }
@@ -380,6 +386,7 @@ fn body(
             Page::Quake => page_quake(ui, config, st, out),
             Page::Snippets => page_snippets(ui, config, bindings, out),
             Page::Shortcuts => page_shortcuts(ui, config, st, bindings),
+            Page::Dev => page_dev(ui, config, st, catalog, out),
             Page::Advanced => page_advanced(ui, config, st, out),
         }
     });
@@ -607,6 +614,10 @@ fn page_font(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalo
         hint(ui, t("Raccourcis : Ctrl+Maj++ / Ctrl+Maj+- / Ctrl+0, ou Ctrl+molette."));
 
     });
+    card(ui, t("Ligatures"), |ui| {
+        ui.checkbox(&mut config.ligatures, t("Ligatures dans le terminal (->, =>, !=, >=…)"));
+        hint(ui, t("La police doit en contenir : JetBrains Mono (intégrée), Fira Code, Cascadia Code, Iosevka… Texte normal seulement (ni gras ni italique)."));
+    });
     card(ui, t("Espacement"), |ui| {
         ui.add(egui::Slider::new(&mut config.line_spacing, 0.9..=2.0).text(t("Interligne")));
         ui.add(egui::Slider::new(&mut config.letter_spacing, -2.0..=6.0).text(t("Espacement des lettres (px)")));
@@ -674,6 +685,190 @@ fn page_window(ui: &mut egui::Ui, config: &mut Config) {
     });
     card(ui, t("Fermeture"), |ui| {
         ui.checkbox(&mut config.confirm_close, t("Confirmer si un programme tourne encore (serveur, éditeur…)"));
+    });
+}
+
+fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog: Option<&BTreeMap<String, FontEntry>>, out: &mut SettingsOut) {
+    card(ui, t("Disposition"), |ui| {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut config.dev_mode, false, t("Normale"));
+            ui.selectable_value(&mut config.dev_mode, true, t("Développeur"));
+        });
+        hint(ui, t("Colonne de gauche : vos projets (Spaces) et les agents d'IA lancés. Colonne de droite : les fichiers du projet et ses changements git, avec commit. Raccourci par défaut : Ctrl+Maj+L."));
+        ui.add_enabled_ui(config.dev_mode, |ui| {
+            ui.checkbox(&mut config.dev_left, t("Colonne de gauche : Spaces et agents (Ctrl+Alt+B)"));
+            ui.checkbox(&mut config.dev_right, t("Colonne de droite : fichiers et changements (Ctrl+Alt+G)"));
+            ui.horizontal(|ui| {
+                ui.label(t("Vue de droite"));
+                ui.selectable_value(&mut config.dev_right_changes, false, t("Fichiers"));
+                ui.selectable_value(&mut config.dev_right_changes, true, t("Changements"));
+            });
+            ui.horizontal(|ui| {
+                ui.label(t("Largeurs"));
+                ui.add(egui::DragValue::new(&mut config.dev_left_width).range(150.0..=520.0).suffix(" px"));
+                ui.add(egui::DragValue::new(&mut config.dev_right_width).range(180.0..=900.0).suffix(" px"));
+            });
+            hint(ui, t("Vous pouvez aussi tirer le bord d'une colonne avec la souris."));
+            ui.checkbox(&mut config.dev_filter_tabs, t("N'afficher que les onglets du Space actif"));
+            ui.add(egui::Slider::new(&mut config.dev_panel_opacity, 0.0..=1.0).text(t("Opacité des colonnes")));
+            hint(ui, t("Les colonnes suivent la transparence de la fenêtre (Apparence → Opacité)."));
+        });
+    });
+    card(ui, t("Fichiers"), |ui| {
+        ui.checkbox(&mut config.dev_show_hidden, t("Montrer les fichiers cachés (.env, .github…)"));
+        ui.horizontal(|ui| {
+            ui.label(t("Clic sur un fichier"));
+            ui.selectable_value(&mut config.dev_open_inline, true, t("Ouvrir dans NovaTerm"));
+            ui.selectable_value(&mut config.dev_open_inline, false, t("Éditeur externe"));
+        });
+        hint(ui, t("L'éditeur externe se règle dans Liens & éditeur."));
+    });
+    card(ui, t("Éditeur : police"), |ui| {
+        let current = if config.editor_font_family.is_empty() { t("Celle du terminal").to_string() } else { config.editor_font_family.clone() };
+        match catalog {
+            None => {
+                ui.label(crate::i18n::tf("Police actuelle : {}", &[&current]));
+                if ui.button(t("Choisir une police du système…")).clicked() {
+                    st.font_scan_requested = true;
+                }
+            }
+            Some(cat) => {
+                egui::ComboBox::from_id_salt("editor_font_family").width(300.0).height(320.0).selected_text(&current).show_ui(ui, |ui| {
+                    if ui.selectable_label(config.editor_font_family.is_empty(), t("Celle du terminal")).clicked() {
+                        config.editor_font_family.clear();
+                    }
+                    for name in cat.keys() {
+                        if ui.selectable_label(config.editor_font_family == *name, name).clicked() {
+                            config.editor_font_family = name.clone();
+                        }
+                    }
+                });
+            }
+        }
+        ui.add(egui::Slider::new(&mut config.editor_font_size, 8.0..=32.0).step_by(0.5).text(t("Taille")));
+        ui.checkbox(&mut config.editor_ligatures, t("Ligatures (->, =>, !=, >=… si la police en a)"));
+        ui.checkbox(&mut config.ligatures, t("Ligatures aussi dans le terminal"));
+        hint(ui, t("JetBrains Mono (intégrée), Fira Code, Cascadia Code ou Iosevka ont des ligatures."));
+    });
+    card(ui, t("Éditeur : affichage"), |ui| {
+        ui.checkbox(&mut config.editor_line_numbers, t("Numéros de ligne"));
+        ui.checkbox(&mut config.editor_current_line, t("Surligner la ligne du curseur"));
+        ui.checkbox(&mut config.editor_wrap, t("Retour automatique à la ligne"));
+    });
+    card(ui, t("Éditeur : indentation"), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(t("Touche Tab"));
+            for s in [IndentStyle::Auto, IndentStyle::Spaces, IndentStyle::Tabs] {
+                ui.selectable_value(&mut config.editor_indent, s, s.label());
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(t("Largeur"));
+            ui.selectable_value(&mut config.editor_tab_size, 0, t("Celle du fichier"));
+            for n in [2usize, 4, 8] {
+                ui.selectable_value(&mut config.editor_tab_size, n, n.to_string());
+            }
+        });
+    });
+    card(ui, t("Éditeur : enregistrement"), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(t("Enregistrement automatique"));
+            for a in [AutoSave::Off, AutoSave::FocusLost, AutoSave::AfterDelay] {
+                ui.selectable_value(&mut config.editor_autosave, a, a.label());
+            }
+        });
+        ui.add_enabled(
+            config.editor_autosave == AutoSave::AfterDelay,
+            egui::Slider::new(&mut config.editor_autosave_delay, 1..=60).suffix(" s").text(t("Délai")),
+        );
+        hint(ui, t("« En quittant l'éditeur » : dès que vous cliquez dans le terminal, changez de fichier ou de fenêtre."));
+        ui.checkbox(&mut config.editor_trim_trailing, t("Supprimer les espaces en fin de ligne"));
+        ui.checkbox(&mut config.editor_final_newline, t("Terminer le fichier par un retour à la ligne"));
+        ui.checkbox(&mut config.editor_auto_reload, t("Recharger un fichier modifié ailleurs (agent d'IA…)"));
+        hint(ui, t("Si vous avez des modifications en cours, NovaTerm vous prévient au lieu d'écraser votre travail."));
+    });
+    card(ui, t("Spaces et agents"), |ui| {
+        ui.label(RichText::new(t("Spaces ajoutés")).strong());
+        if config.dev_spaces.is_empty() {
+            hint(ui, t("Aucun : les Spaces viennent des dossiers de vos onglets. « + » dans la colonne pour en ajouter."));
+        }
+        let mut remove = None;
+        for (i, s) in config.dev_spaces.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.small_button("✖").on_hover_text(t("Retirer")).clicked() {
+                    remove = Some(i);
+                }
+                ui.label(RichText::new(s).monospace().small());
+            });
+        }
+        if let Some(i) = remove {
+            config.dev_spaces.remove(i);
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new(t("Agents d'IA")).strong());
+        hint(ui, t("Claude Code, Codex, OpenCode, Gemini, Copilot, Aider… sont détectés automatiquement. Ajoutez-en d'autres, un par ligne : « Nom = commande »."));
+        ui.add(
+            egui::TextEdit::multiline(&mut config.dev_agents_extra)
+                .hint_text("Mon agent = mybot --fast")
+                .font(egui::TextStyle::Monospace)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+        if !config.dev_agents_hidden.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(t("Masqués :")).small());
+                let mut show = None;
+                for (i, a) in config.dev_agents_hidden.iter().enumerate() {
+                    if ui.small_button(format!("{a}  ↺")).on_hover_text(t("Réafficher")).clicked() {
+                        show = Some(i);
+                    }
+                }
+                if let Some(i) = show {
+                    config.dev_agents_hidden.remove(i);
+                }
+            });
+        }
+    });
+    card(ui, t("Exporter / importer"), |ui| {
+        hint(ui, t("Tous les réglages (dont ceux du mode développeur) dans un fichier, pour les sauvegarder ou les copier sur un autre ordinateur."));
+        ui.horizontal(|ui| {
+            if ui.button(t("Exporter…")).clicked() {
+                out.action = Some(Action::ExportConfig);
+            }
+            if ui.button(t("Importer…")).on_hover_text(t("Remplace les réglages actuels")).clicked() {
+                out.action = Some(Action::ImportConfig);
+            }
+        });
+        if ui.button(t("Rétablir les réglages du mode développeur")).clicked() {
+            let d = Config::default();
+            let (mode, spaces, extra) = (config.dev_mode, config.dev_spaces.clone(), config.dev_agents_extra.clone());
+            config.dev_left = d.dev_left;
+            config.dev_right = d.dev_right;
+            config.dev_left_width = d.dev_left_width;
+            config.dev_right_width = d.dev_right_width;
+            config.dev_right_changes = d.dev_right_changes;
+            config.dev_panel_opacity = d.dev_panel_opacity;
+            config.dev_show_hidden = d.dev_show_hidden;
+            config.dev_filter_tabs = d.dev_filter_tabs;
+            config.dev_open_inline = d.dev_open_inline;
+            config.dev_agents_hidden.clear();
+            config.editor_font_family = d.editor_font_family;
+            config.editor_font_size = d.editor_font_size;
+            config.editor_ligatures = d.editor_ligatures;
+            config.editor_line_numbers = d.editor_line_numbers;
+            config.editor_current_line = d.editor_current_line;
+            config.editor_wrap = d.editor_wrap;
+            config.editor_indent = d.editor_indent;
+            config.editor_tab_size = d.editor_tab_size;
+            config.editor_autosave = d.editor_autosave;
+            config.editor_autosave_delay = d.editor_autosave_delay;
+            config.editor_trim_trailing = d.editor_trim_trailing;
+            config.editor_final_newline = d.editor_final_newline;
+            config.editor_auto_reload = d.editor_auto_reload;
+            // Ce que l'utilisateur a saisi (Spaces, agents) est conservé.
+            (config.dev_mode, config.dev_spaces, config.dev_agents_extra) = (mode, spaces, extra);
+        }
+        hint(ui, t("Vos Spaces et agents ajoutés sont conservés."));
     });
 }
 

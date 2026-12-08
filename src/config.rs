@@ -189,6 +189,45 @@ impl AcceptKey {
     }
 }
 
+/// Enregistrement automatique des fichiers ouverts dans l'éditeur intégré.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoSave {
+    Off,
+    /// Quand l'éditeur perd le focus (clic dans le terminal, autre fenêtre…).
+    FocusLost,
+    /// Après quelques secondes sans frappe.
+    AfterDelay,
+}
+
+impl AutoSave {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => t("Non"),
+            Self::FocusLost => t("En quittant l'éditeur"),
+            Self::AfterDelay => t("Après un délai"),
+        }
+    }
+}
+
+/// Indentation insérée par Tab dans l'éditeur intégré.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IndentStyle {
+    /// Celle du fichier (détectée à l'ouverture).
+    Auto,
+    Spaces,
+    Tabs,
+}
+
+impl IndentStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => t("Celle du fichier"),
+            Self::Spaces => t("Espaces"),
+            Self::Tabs => t("Tabulations"),
+        }
+    }
+}
+
 /// Répertoire de départ des nouveaux onglets / panneaux.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StartDir {
@@ -215,6 +254,8 @@ pub struct Config {
     pub font_size: f32,
     /// Espacement horizontal supplémentaire entre les caractères (px).
     pub letter_spacing: f32,
+    /// Ligatures de la police dans le terminal (->, =>, !=, >=… si la police en a).
+    pub ligatures: bool,
     pub line_spacing: f32,
     pub padding: f32,
     /// Opacité du fond (0.15 = très transparent, 1.0 = opaque).
@@ -262,6 +303,56 @@ pub struct Config {
     pub dim_inactive: f32,
     /// Demander confirmation avant de fermer si un programme tourne encore.
     pub confirm_close: bool,
+
+    // --- Mode développeur ---
+    /// Disposition « développeur » : Spaces et agents à gauche, fichiers et git à droite.
+    pub dev_mode: bool,
+    pub dev_left: bool,
+    pub dev_right: bool,
+    pub dev_left_width: f32,
+    pub dev_right_width: f32,
+    /// Colonne de droite sur « Changements » (sinon « Fichiers »).
+    pub dev_right_changes: bool,
+    /// Part de la hauteur pour la liste des fichiers modifiés (le reste : le diff).
+    pub dev_changes_split: f32,
+    /// Part de la hauteur de la colonne de gauche pour les Spaces (le reste : les agents).
+    pub dev_left_split: f32,
+    /// Opacité des colonnes, par-dessus le fond de la fenêtre (0 = invisibles).
+    pub dev_panel_opacity: f32,
+    /// Spaces ajoutés à la main (dossiers), en plus de ceux des onglets ouverts.
+    pub dev_spaces: Vec<String>,
+    /// Montrer les fichiers cachés (.env, .github…) dans l'arborescence.
+    pub dev_show_hidden: bool,
+    /// N'afficher dans la barre d'onglets que les onglets du Space actif.
+    pub dev_filter_tabs: bool,
+    /// Agents supplémentaires, un par ligne : « Nom = commande ».
+    pub dev_agents_extra: String,
+    /// Agents détectés à masquer (noms de commande).
+    pub dev_agents_hidden: Vec<String>,
+    /// Clic sur un fichier : éditeur intégré (sinon l'éditeur externe de « Liens & éditeur »).
+    pub dev_open_inline: bool,
+
+    // --- Éditeur intégré (mode développeur) ---
+    /// Famille de police de l'éditeur (vide = celle du terminal).
+    pub editor_font_family: String,
+    pub editor_font_size: f32,
+    pub editor_ligatures: bool,
+    pub editor_line_numbers: bool,
+    /// Surligner la ligne du curseur.
+    pub editor_current_line: bool,
+    /// Retour automatique à la ligne (sinon défilement horizontal).
+    pub editor_wrap: bool,
+    pub editor_indent: IndentStyle,
+    /// Largeur d'indentation (0 = celle du fichier).
+    pub editor_tab_size: usize,
+    pub editor_autosave: AutoSave,
+    pub editor_autosave_delay: u32,
+    /// Supprimer les espaces en fin de ligne à l'enregistrement.
+    pub editor_trim_trailing: bool,
+    /// Terminer le fichier par un retour à la ligne à l'enregistrement.
+    pub editor_final_newline: bool,
+    /// Recharger tout seul un fichier modifié ailleurs (agent d'IA…).
+    pub editor_auto_reload: bool,
 
     // --- Souris ---
     /// Le panneau sous la souris reçoit le focus.
@@ -457,6 +548,7 @@ impl Default for Config {
             corner_radius: 12.0,
             font_family: String::new(),
             letter_spacing: 0.0,
+            ligatures: false,
             window_width: 1100.0,
             window_height: 700.0,
             remember_window_size: true,
@@ -467,6 +559,34 @@ impl Default for Config {
             hide_single_tab: false,
             dim_inactive: 0.25,
             confirm_close: true,
+            dev_mode: false,
+            dev_left: true,
+            dev_right: true,
+            dev_left_width: 230.0,
+            dev_right_width: 320.0,
+            dev_right_changes: false,
+            dev_changes_split: 0.35,
+            dev_left_split: 0.58,
+            dev_panel_opacity: 0.55,
+            dev_spaces: Vec::new(),
+            dev_show_hidden: true,
+            dev_filter_tabs: true,
+            dev_agents_extra: String::new(),
+            dev_agents_hidden: Vec::new(),
+            dev_open_inline: true,
+            editor_font_family: String::new(),
+            editor_font_size: 13.0,
+            editor_ligatures: true,
+            editor_line_numbers: true,
+            editor_current_line: true,
+            editor_wrap: false,
+            editor_indent: IndentStyle::Auto,
+            editor_tab_size: 0,
+            editor_autosave: AutoSave::Off,
+            editor_autosave_delay: 2,
+            editor_trim_trailing: false,
+            editor_final_newline: false,
+            editor_auto_reload: true,
             focus_follows_mouse: false,
             copy_on_select: false,
             middle_click_paste: true,

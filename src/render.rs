@@ -155,6 +155,7 @@ pub fn build_shapes(
     metrics: FontMetrics,
     cache: &mut FontCache,
     key: u64,
+    mut lig: Option<&mut crate::ligatures::Ligatures>,
 ) {
     use std::hash::{Hash, Hasher};
     let pad = config.padding;
@@ -228,6 +229,16 @@ pub fn build_shapes(
         let s = theme.selection;
         Color32::from_rgba_unmultiplied(s[0], s[1], s[2], 170)
     };
+    // Ligne de base des glyphes normaux, pour y poser ceux des ligatures.
+    let baseline = if lig.is_some() {
+        let g = cache.get(ctx, 'a', 0, config.font_size);
+        let pos_y = g.rows.first().and_then(|r| r.glyphs.first()).map(|gl| gl.pos.y).unwrap_or(g.size().y * 0.8);
+        ((metrics.cell_h - g.size().y) * 0.5).max(0.0) + pos_y
+    } else {
+        0.0
+    };
+    let ppp = ctx.pixels_per_point();
+    let unit = lig.as_ref().map(|l| l.units_to_px("term", (config.font_size * ppp).round()) / ppp).unwrap_or(0.0);
     for (row, cells) in per_row.iter().enumerate() {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for c in cells {
@@ -239,6 +250,30 @@ pub fn build_shapes(
         }
         let mut shapes = Vec::with_capacity(cells.len() * 2);
         let y = area.top() + row as f32 * metrics.cell_h;
+        // Ligatures : texte normal (ni gras ni italique) de la ligne, colonnes comprises.
+        let mut hidden_cols: Vec<usize> = Vec::new();
+        let mut lig_glyphs: Vec<(usize, crate::ligatures::LigGlyph)> = Vec::new();
+        if let Some(l) = lig.as_deref_mut() {
+            let mut line = String::new();
+            let mut cols = Vec::new();
+            let mut next = 0usize;
+            for c in cells {
+                while next < c.col {
+                    line.push(' ');
+                    cols.push(next);
+                    next += 1;
+                }
+                let plain = style_of(c.flags) == 0 && !c.flags.contains(Flags::HIDDEN) && c.c != '\0';
+                line.push(if plain { c.c } else { ' ' });
+                cols.push(c.col);
+                next = c.col + if c.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+            }
+            if crate::ligatures::has_candidates(&line) {
+                let shaped = l.shape("term", &line);
+                hidden_cols.extend(shaped.hidden.iter().filter_map(|i| cols.get(*i).copied()));
+                lig_glyphs.extend(shaped.glyphs.iter().filter_map(|g| Some((*cols.get(g.char_index)?, *g))));
+            }
+        }
         for c in cells {
             let wide = c.flags.contains(Flags::WIDE_CHAR);
             let x = area.left() + c.col as f32 * metrics.cell_w;
@@ -254,7 +289,9 @@ pub fn build_shapes(
                 let galley = cache.get(ctx, c.c, style_of(c.flags), config.font_size);
                 let color = rgb(c.fg);
                 let gy = y + ((metrics.cell_h - galley.size().y) * 0.5).max(0.0);
-                shapes.push(Shape::galley(Pos2::new(x, gy), galley, color));
+                if !hidden_cols.contains(&c.col) {
+                    shapes.push(Shape::galley(Pos2::new(x, gy), galley, color));
+                }
                 if c.flags.intersects(Flags::ALL_UNDERLINES) || c.link {
                     let a = if c.link && !c.flags.intersects(Flags::ALL_UNDERLINES) { 0.5 } else { 1.0 };
                     shapes.push(Shape::rect_filled(
@@ -269,6 +306,15 @@ pub fn build_shapes(
                         0.0,
                         color,
                     ));
+                }
+            }
+        }
+        if let Some(l) = lig.as_deref_mut() {
+            for (col, g) in &lig_glyphs {
+                let color = cells.iter().find(|c| c.col == *col).map(|c| rgb(c.fg)).unwrap_or(Color32::WHITE);
+                let origin = Pos2::new(area.left() + *col as f32 * metrics.cell_w + g.dx * unit, y + baseline + g.dy * unit);
+                if let Some(shape) = l.glyph_shape(ctx, "term", g.glyph, config.font_size, origin, color) {
+                    shapes.push(shape);
                 }
             }
         }

@@ -211,10 +211,33 @@ fn load(face: &FontFace) -> Option<FontData> {
 /// Installe les familles « Mono », « MonoBold », « MonoItalic », « MonoBoldItalic ».
 /// `family` vide, introuvable ou invalide = JetBrains Mono intégrée.
 /// Retourne `Err` (avec la raison) si la famille demandée n'a pas pu être utilisée.
-pub fn install(ctx: &egui::Context, family: &str, catalog: Option<&BTreeMap<String, FontEntry>>) -> Result<(), String> {
+/// Police intégrée (texte normal).
+pub const BUILTIN_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+
+/// Octets de la police normale d'une famille (vide = intégrée), pour la mise en
+/// forme des ligatures. None si la famille est introuvable ou invalide.
+pub fn regular_bytes(family: &str, catalog: Option<&BTreeMap<String, FontEntry>>) -> Option<(Arc<Vec<u8>>, u32)> {
+    if family.is_empty() {
+        return Some((Arc::new(BUILTIN_REGULAR.to_vec()), 0));
+    }
+    let face = catalog?.get(family)?.regular.clone()?;
+    let bytes = std::fs::read(&face.path).ok()?;
+    validate(&bytes, face.index).ok()?;
+    Some((Arc::new(bytes), face.index))
+}
+
+/// Famille egui de l'éditeur intégré (police choisie, ou celle du terminal).
+pub const EDITOR_FAMILY: &str = "EditorMono";
+
+pub fn install(
+    ctx: &egui::Context,
+    family: &str,
+    editor_family: &str,
+    catalog: Option<&BTreeMap<String, FontEntry>>,
+) -> Result<(), String> {
     let mut fonts = FontDefinitions::default();
     let embedded: [(&str, &'static [u8]); 4] = [
-        ("JBMono", include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")),
+        ("JBMono", BUILTIN_REGULAR),
         ("JBMonoBold", include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")),
         ("JBMonoItalic", include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf")),
         ("JBMonoBoldItalic", include_bytes!("../assets/fonts/JetBrainsMono-BoldItalic.ttf")),
@@ -293,6 +316,15 @@ pub fn install(ctx: &egui::Context, family: &str, catalog: Option<&BTreeMap<Stri
     fonts.families.insert(FontFamily::Name("MonoBold".into()), bold);
     fonts.families.insert(FontFamily::Name("MonoItalic".into()), italic);
     fonts.families.insert(FontFamily::Name("MonoBoldItalic".into()), bold_italic);
+    // Éditeur : sa propre police si elle est valide, avec les mêmes replis.
+    let mut editor = regular.clone();
+    if !editor_family.is_empty() && editor_family != family {
+        if let Some(d) = catalog.and_then(|c| c.get(editor_family)).and_then(|e| e.regular.as_ref()).and_then(load) {
+            fonts.font_data.insert("EditorRegular".into(), Arc::new(d));
+            editor.insert(0, "EditorRegular".into());
+        }
+    }
+    fonts.families.insert(FontFamily::Name(EDITOR_FAMILY.into()), editor);
     fonts.families.insert(FontFamily::Monospace, regular);
     ctx.set_fonts(fonts);
     result

@@ -1,0 +1,2511 @@
+//! Mode développeur (sous-module de `app`) : colonne de gauche « Spaces » et
+//! « Agents », colonne de droite « Fichiers » et « Changements » (git).
+//!
+//! Un Space est un dossier de projet : la racine git du dossier courant d'un
+//! onglet, ou ce dossier lui-même hors d'un dépôt. Les Spaces ajoutés à la main
+//! restent affichés même sans onglet ouvert.
+//!
+//! Rien ici ne doit bloquer l'interface : git tourne dans des fils séparés et
+//! les dossiers lus sont mis en cache quelques secondes.
+
+use super::*;
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::mpsc;
+
+use egui::Shape;
+
+use crate::editor::OpenFile;
+use crate::highlight;
+
+pub(super) fn editor_id() -> Id {
+    Id::new("nova_dev_editor")
+}
+
+/// Rafraîchissement du dossier courant / de l'agent de chaque panneau
+/// (macOS lance `lsof` / `ps` pour cela : moins souvent).
+const SCAN_EVERY: f64 = if cfg!(target_os = "macos") { 2.5 } else { 1.0 };
+/// Durée de vie du cache d'un dossier de l'arborescence.
+const DIR_TTL: f64 = 3.0;
+/// Rafraîchissement de `git status`.
+const GIT_EVERY: f64 = 3.0;
+/// Au-delà, un dossier n'est pas listé en entier (node_modules…).
+const MAX_ENTRIES: usize = 3000;
+
+/// Programmes d'IA en ligne de commande reconnus : (commande, nom affiché).
+const KNOWN_AGENTS: &[(&str, &str)] = &[
+    ("claude", "Claude Code"),
+    ("codex", "Codex"),
+    ("opencode", "OpenCode"),
+    ("gemini", "Gemini CLI"),
+    ("copilot", "GitHub Copilot"),
+    ("cursor-agent", "Cursor Agent"),
+    ("aider", "Aider"),
+    ("qwen", "Qwen Code"),
+    ("amp", "Amp"),
+    ("goose", "Goose"),
+    ("crush", "Crush"),
+    ("droid", "Factory Droid"),
+    ("kimi", "Kimi"),
+    ("auggie", "Augment"),
+    ("kilocode", "Kilo Code"),
+    ("cline", "Cline"),
+];
+
+#[derive(Clone, Debug)]
+pub(super) struct AgentDef {
+    pub name: String,
+    /// Commande tapée dans le terminal pour le lancer.
+    pub command: String,
+    /// Nom du programme (pour reconnaître un panneau où il tourne).
+    pub bin: String,
+}
+
+/// Fichiers d'un Space : (racine, [(chemin relatif, en minuscules)]).
+type FileIndex = (PathBuf, Vec<(String, String)>);
+
+/// Arborescence aplatie en cache : ((racine, cachés, dossiers ouverts), date, lignes).
+type FlatCache = ((PathBuf, bool, usize), f64, Vec<(usize, FsEntry)>);
+
+#[derive(Clone)]
+struct FsEntry {
+    path: PathBuf,
+    name: String,
+    is_dir: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RightTab {
+    Files,
+    Changes,
+}
+
+/// Fichier modifié d'après `git status`.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Change {
+    /// Chemin relatif à la racine du dépôt.
+    pub path: String,
+    /// Code court : M, A, D, R, ?, U…
+    pub code: char,
+    pub staged: bool,
+    pub added: usize,
+    pub removed: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct GitStatus {
+    pub root: PathBuf,
+    pub changes: Vec<Change>,
+    pub error: Option<String>,
+}
+
+/// Ligne de diff colorée.
+#[derive(Clone, Debug)]
+pub(super) enum DiffLine {
+    Hunk(String),
+    Add(Option<usize>, String),
+    Del(Option<usize>, String),
+    Ctx(Option<usize>, String),
+}
+
+/// Fenêtre « Ajouter un Space ».
+struct SpacePicker {
+    dir: PathBuf,
+    path_text: String,
+}
+
+/// Actions décidées pendant le rendu, appliquées ensuite (emprunts).
+enum DevCmd {
+    ActivateSpace(PathBuf),
+    NewTerminal(PathBuf),
+    LaunchAgent(PathBuf, AgentDef),
+    HideAgent(String),
+    PinSpace(PathBuf),
+    UnpinSpace(PathBuf),
+    OpenFolder(PathBuf),
+    FocusPane(u64),
+    OpenFile(PathBuf),
+    /// Ouvre le fichier dans l'éditeur de la colonne de droite.
+    ViewFile(PathBuf),
+    /// Retour à l'arborescence.
+    CloseFile,
+    SaveFile,
+    /// Navigation demandée malgré des changements non enregistrés : Some(true) = enregistrer d'abord.
+    ResolvePending(Option<bool>),
+    ReloadFile,
+    InsertPath(PathBuf),
+    CopyPath(PathBuf),
+    CdTo(PathBuf),
+    AddSpaceDialog,
+    Settings,
+    SelectChange(String),
+    Commit,
+    RefreshGit,
+    Palette,
+    /// Enregistrement automatique (sans effet si rien n'a changé).
+    AutoSave,
+}
+
+pub(super) struct DevState {
+    /// Panneau → (space, agent détecté).
+    pane_space: HashMap<u64, PathBuf>,
+    pane_agent: HashMap<u64, String>,
+    /// Programme au premier plan (s'il ne s'agit pas du shell).
+    pane_fg: HashMap<u64, String>,
+    /// Panneaux déjà examinés (un panneau sans dossier connu ne relance pas l'analyse).
+    scanned: HashSet<u64>,
+    last_scan: f64,
+    expanded: HashSet<PathBuf>,
+    dir_cache: HashMap<PathBuf, (Vec<FsEntry>, f64)>,
+    selected_file: Option<PathBuf>,
+    agents: Vec<AgentDef>,
+    agents_rx: Option<Receiver<Vec<AgentDef>>>,
+    agents_extra_sig: Option<String>,
+    picker: Option<SpacePicker>,
+    // --- git ---
+    git: Option<GitStatus>,
+    git_rx: Option<Receiver<GitStatus>>,
+    git_at: f64,
+    selected_change: Option<String>,
+    diff: Option<(String, Vec<DiffLine>)>,
+    diff_rx: Option<Receiver<(String, Vec<DiffLine>)>>,
+    commit_msg: String,
+    commit_rx: Option<Receiver<Result<String, String>>>,
+    branch_cache: HashMap<PathBuf, (Option<String>, f64)>,
+    // --- éditeur ---
+    open_file: Option<OpenFile>,
+    /// Fichier qui n'a pas pu être ouvert : (chemin, raison).
+    open_error: Option<(PathBuf, String)>,
+    /// Navigation en attente (fichier modifié non enregistré) : None dedans = retour à la liste.
+    pending_nav: Option<Option<PathBuf>>,
+    hl_cache: Option<(u64, egui::text::LayoutJob)>,
+    /// Ligatures de l'éditeur : (index du caractère, glyphe, couleur).
+    lig_overlay: Vec<(usize, crate::ligatures::LigGlyph, Color32)>,
+    /// L'éditeur avait le focus à la frame précédente (enregistrement en le quittant).
+    editor_had_focus: bool,
+    /// L'éditeur a été dessiné à cette frame.
+    editor_drawn: bool,
+    last_edit: f64,
+    /// Fichiers du Space actif pour la recherche : (racine, chemins relatifs).
+    /// (racine, [(chemin relatif, même chemin en minuscules)]).
+    file_index: Option<FileIndex>,
+    file_index_rx: Option<Receiver<FileIndex>>,
+    flat_cache: Option<FlatCache>,
+}
+
+impl DevState {
+    pub(super) fn new() -> Self {
+        DevState {
+            pane_space: HashMap::new(),
+            pane_agent: HashMap::new(),
+            pane_fg: HashMap::new(),
+            scanned: HashSet::new(),
+            last_scan: -10.0,
+            expanded: HashSet::new(),
+            dir_cache: HashMap::new(),
+            selected_file: None,
+            agents: Vec::new(),
+            agents_rx: None,
+            agents_extra_sig: None,
+            picker: None,
+            git: None,
+            git_rx: None,
+            git_at: -10.0,
+            selected_change: None,
+            diff: None,
+            diff_rx: None,
+            commit_msg: String::new(),
+            commit_rx: None,
+            branch_cache: HashMap::new(),
+            open_file: None,
+            open_error: None,
+            pending_nav: None,
+            hl_cache: None,
+            lig_overlay: Vec::new(),
+            editor_had_focus: false,
+            editor_drawn: false,
+            last_edit: 0.0,
+            file_index: None,
+            file_index_rx: None,
+            flat_cache: None,
+        }
+    }
+
+    fn list_dir(&mut self, dir: &Path, time: f64, hidden: bool) -> Vec<FsEntry> {
+        if let Some((entries, at)) = self.dir_cache.get(dir) {
+            if time - at < DIR_TTL {
+                return entries.clone();
+            }
+        }
+        let entries = read_dir_sorted(dir, hidden);
+        self.dir_cache.insert(dir.to_path_buf(), (entries.clone(), time));
+        entries
+    }
+
+    /// Lignes visibles de l'arborescence : (profondeur, entrée).
+    fn flatten(&mut self, root: &Path, time: f64, hidden: bool) -> Vec<(usize, FsEntry)> {
+        // Recalculé au plus deux fois par seconde (ou après un clic sur un dossier).
+        let key = (root.to_path_buf(), hidden, self.expanded.len());
+        if let Some((k, at, rows)) = &self.flat_cache {
+            if *k == key && time - at < 0.5 {
+                return rows.clone();
+            }
+        }
+        let rows = self.flatten_now(root, time, hidden);
+        self.flat_cache = Some((key, time, rows.clone()));
+        rows
+    }
+
+    fn flatten_now(&mut self, root: &Path, time: f64, hidden: bool) -> Vec<(usize, FsEntry)> {
+        let mut out = Vec::new();
+        let mut stack: Vec<(usize, FsEntry)> = self.list_dir(root, time, hidden).into_iter().rev().map(|e| (0, e)).collect();
+        while let Some((depth, e)) = stack.pop() {
+            if e.is_dir && self.expanded.contains(&e.path) && depth < 32 {
+                let children = self.list_dir(&e.path, time, hidden);
+                stack.extend(children.into_iter().rev().map(|c| (depth + 1, c)));
+            }
+            out.push((depth, e));
+            if out.len() > 50_000 {
+                break;
+            }
+        }
+        out
+    }
+
+    fn branch(&mut self, root: &Path, time: f64) -> Option<String> {
+        if let Some((b, at)) = self.branch_cache.get(root) {
+            if time - at < 2.0 {
+                return b.clone();
+            }
+        }
+        let b = git_branch(root);
+        self.branch_cache.insert(root.to_path_buf(), (b.clone(), time));
+        b
+    }
+}
+
+fn read_dir_sorted(dir: &Path, hidden: bool) -> Vec<FsEntry> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut entries: Vec<FsEntry> = rd
+        .flatten()
+        .take(MAX_ENTRIES)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name == ".git" || (!hidden && name.starts_with('.')) {
+                return None;
+            }
+            let path = e.path();
+            // `metadata` suit les liens symboliques (un lien vers un dossier est un dossier).
+            let is_dir = std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
+            Some(FsEntry { path, name, is_dir })
+        })
+        .collect();
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    entries
+}
+
+/// Racine git d'un dossier (le dossier lui-même hors dépôt).
+pub(super) fn space_of(dir: &Path) -> PathBuf {
+    let home = dirs::home_dir();
+    for d in dir.ancestors() {
+        if d.join(".git").exists() {
+            // Le dossier personnel versionné (dotfiles) ne doit pas tout avaler.
+            if home.as_deref() == Some(d) && dir != d {
+                break;
+            }
+            return d.to_path_buf();
+        }
+        if home.as_deref() == Some(d) {
+            break;
+        }
+    }
+    dir.to_path_buf()
+}
+
+/// Branche courante, lue directement dans `.git/HEAD` (sans lancer git).
+fn git_branch(root: &Path) -> Option<String> {
+    let dotgit = root.join(".git");
+    let gitdir = if dotgit.is_file() {
+        let txt = std::fs::read_to_string(&dotgit).ok()?;
+        let p = PathBuf::from(txt.trim().strip_prefix("gitdir:")?.trim());
+        if p.is_absolute() { p } else { root.join(p) }
+    } else if dotgit.is_dir() {
+        dotgit
+    } else {
+        return None;
+    };
+    let head = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: refs/heads/") {
+        Some(b) => Some(b.to_string()),
+        None => Some(head.chars().take(7).collect()),
+    }
+}
+
+fn display_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string())
+}
+
+/// Chemin avec « ~ » pour le dossier personnel.
+pub(super) fn tilde(path: &Path) -> String {
+    if let Some(home) = dirs::home_dir() {
+        if let Ok(rest) = path.strip_prefix(&home) {
+            let r = rest.display().to_string();
+            return if r.is_empty() { "~".into() } else { format!("~/{r}") };
+        }
+    }
+    path.display().to_string()
+}
+
+fn fmt_ago(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}m", secs / 60),
+        3600..=86_399 => format!("{}h", secs / 3600),
+        _ => format!("{}j", secs / 86_400),
+    }
+}
+
+/// Couleur stable d'un Space (pastille).
+fn space_color(theme: &Theme, path: &Path) -> Color32 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    let palette = [2usize, 3, 4, 5, 6, 10, 11, 12, 13, 14];
+    rgb(theme.ansi[palette[(h.finish() % palette.len() as u64) as usize]])
+}
+
+/// Chemin prêt à taper dans un shell (guillemets si besoin). `cmd` : le shell
+/// est cmd.exe (sinon PowerShell sous Windows, sh/bash/zsh/fish ailleurs).
+///
+/// None si le chemin contient un caractère de contrôle : un retour à la ligne
+/// dans un nom de fichier piégé validerait la ligne et lancerait la suite.
+fn shell_quote(s: &str, cmd: bool) -> Option<String> {
+    if s.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    Some(if s.chars().all(|c| c.is_alphanumeric() || "/._-+~:@,=".contains(c) || (cfg!(windows) && c == '\\')) {
+        s.to_string()
+    } else if cfg!(windows) && cmd {
+        // Les noms de fichiers Windows ne peuvent pas contenir de guillemet.
+        format!("\"{s}\"")
+    } else {
+        // Apostrophes : aucune substitution ($(), `…`) ni en sh ni en PowerShell.
+        let escaped = if cfg!(windows) { s.replace('\'', "''") } else { s.replace('\'', "'\\''") };
+        format!("'{escaped}'")
+    })
+}
+
+/// Les lettres de `q` apparaissent-elles dans l'ordre dans `s` (« mrs » → main.rs) ?
+fn subsequence(q: &str, s: &str) -> bool {
+    let mut it = s.chars();
+    q.chars().filter(|c| !c.is_whitespace()).all(|c| it.any(|x| x == c))
+}
+
+/// Dossiers jamais indexés (dépendances, résultats de compilation).
+const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "dist", "build", ".next", ".nuxt", "__pycache__", ".venv", "venv", ".tox", "vendor", ".gradle", ".idea", ".cache", "coverage", ".pytest_cache", ".mypy_cache", "Pods"];
+
+/// Fichiers d'un projet (chemins relatifs, « / »), au plus 30 000.
+fn index_files(root: &Path, hidden: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if (!hidden && name.starts_with('.')) || SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            // Pas de suivi des liens symboliques : pas de boucle possible.
+            let Ok(ft) = e.file_type() else { continue };
+            let path = e.path();
+            if ft.is_dir() {
+                if stack.len() < 10_000 {
+                    stack.push(path);
+                }
+            } else if let Ok(rel) = path.strip_prefix(root) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+                if out.len() >= 30_000 {
+                    return out;
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Agents
+// ---------------------------------------------------------------------------
+
+/// Dossiers où les installeurs d'outils d'IA déposent souvent leurs commandes,
+/// absents du PATH d'une session graphique lancée depuis le menu.
+fn extra_bin_dirs() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(h) = dirs::home_dir() {
+        for d in [".local/bin", ".npm-global/bin", ".bun/bin", ".cargo/bin", ".opencode/bin", ".claude/local", ".deno/bin", ".volta/bin", "bin", ".yarn/bin", ".amp/bin"] {
+            v.push(h.join(d));
+        }
+        if let Ok(rd) = std::fs::read_dir(h.join(".nvm/versions/node")) {
+            for e in rd.flatten() {
+                v.push(e.path().join("bin"));
+            }
+        }
+    }
+    if cfg!(windows) {
+        if let Some(d) = std::env::var_os("APPDATA") {
+            v.push(PathBuf::from(d).join("npm"));
+        }
+    } else {
+        v.push(PathBuf::from("/usr/local/bin"));
+        v.push(PathBuf::from("/opt/homebrew/bin"));
+    }
+    v
+}
+
+fn find_bin(name: &str, extra: &[PathBuf]) -> bool {
+    if platform::which(name).is_some() {
+        return true;
+    }
+    let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ".ps1", ""] } else { &[""] };
+    extra.iter().any(|d| exts.iter().any(|e| d.join(format!("{name}{e}")).is_file()))
+}
+
+/// Agents supplémentaires de la configuration : « Nom = commande » par ligne.
+pub(super) fn parse_extra_agents(text: &str) -> Vec<AgentDef> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let (name, cmd) = match l.split_once('=') {
+                Some((n, c)) => (n.trim().to_string(), c.trim().to_string()),
+                None => (l.to_string(), l.to_string()),
+            };
+            let bin = program_of(&cmd)?;
+            (!cmd.is_empty()).then_some(AgentDef { name: if name.is_empty() { bin.clone() } else { name }, command: cmd, bin })
+        })
+        .collect()
+}
+
+/// Nom du programme d'une ligne de commande (« npx @x/codex --y » → « codex »).
+pub(super) fn program_of(cmd: &str) -> Option<String> {
+    let mut words = cmd.split_whitespace().filter(|w| !w.contains('=') || w.starts_with('-'));
+    let mut first = words.next()?;
+    let base = |w: &str| {
+        let w = w.rsplit(['/', '\\']).next().unwrap_or(w).to_ascii_lowercase();
+        let w = w.split('@').next().unwrap_or(&w).to_string();
+        w.trim_end_matches(".exe").trim_end_matches(".cmd").trim_end_matches(".ps1").to_string()
+    };
+    while matches!(base(first).as_str(), "npx" | "bunx" | "pnpx" | "uvx" | "pipx" | "sudo" | "env" | "time" | "exec" | "node" | "bun" | "deno") {
+        match words.find(|w| !w.starts_with('-')) {
+            Some(w) => first = w,
+            None => break,
+        }
+    }
+    let b = base(first);
+    (!b.is_empty()).then_some(b)
+}
+
+/// Détection des agents installés (fil séparé : lecture de nombreux dossiers).
+fn detect_agents(extra_text: String) -> Receiver<Vec<AgentDef>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let dirs = extra_bin_dirs();
+        let mut found: Vec<AgentDef> = KNOWN_AGENTS
+            .iter()
+            .filter(|(bin, _)| find_bin(bin, &dirs))
+            .map(|(bin, name)| AgentDef { name: name.to_string(), command: bin.to_string(), bin: bin.to_string() })
+            .collect();
+        for a in parse_extra_agents(&extra_text) {
+            if let Some(existing) = found.iter_mut().find(|f| f.bin == a.bin) {
+                *existing = a;
+            } else {
+                found.push(a);
+            }
+        }
+        let _ = tx.send(found);
+    });
+    rx
+}
+
+// ---------------------------------------------------------------------------
+// git (fils séparés)
+// ---------------------------------------------------------------------------
+
+fn git_cmd(root: &Path) -> std::process::Command {
+    let mut c = platform::hidden_command("git");
+    c.current_dir(root).env("GIT_OPTIONAL_LOCKS", "0").env("LC_ALL", "C");
+    c
+}
+
+/// Analyse de `git status --porcelain=v1 -z`.
+pub(super) fn parse_status(out: &[u8]) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty());
+    while let Some(p) = parts.next() {
+        if p.len() < 4 {
+            continue;
+        }
+        let (x, y) = (p[0] as char, p[1] as char);
+        let path = String::from_utf8_lossy(&p[3..]).to_string();
+        if x == 'R' || x == 'C' {
+            parts.next(); // ancien nom
+        }
+        let (code, staged) = match (x, y) {
+            ('?', '?') => ('?', false),
+            ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D') => ('U', false),
+            (x, ' ') => (x, true),
+            (_, y) => (y, x != ' '),
+        };
+        changes.push(Change { path, code, staged, added: 0, removed: 0 });
+    }
+    changes
+}
+
+/// `git diff --numstat` : ajouts / suppressions par fichier.
+fn parse_numstat(out: &str, changes: &mut [Change]) {
+    for line in out.lines() {
+        let mut it = line.splitn(3, '\t');
+        let (Some(a), Some(r), Some(p)) = (it.next(), it.next(), it.next()) else { continue };
+        // Renommage : « ancien => nouveau » ou « dir/{a => b} ».
+        let p = p.rsplit(" => ").next().unwrap_or(p).replace(['{', '}'], "");
+        if let Some(c) = changes.iter_mut().find(|c| c.path == p || c.path.ends_with(&p)) {
+            c.added += a.parse().unwrap_or(0);
+            c.removed += r.parse().unwrap_or(0);
+        }
+    }
+}
+
+fn spawn_git_status(root: PathBuf) -> Receiver<GitStatus> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut st = GitStatus { root: root.clone(), ..Default::default() };
+        match git_cmd(&root).args(["status", "--porcelain=v1", "-z", "--untracked-files=all"]).output() {
+            Ok(o) if o.status.success() => {
+                st.changes = parse_status(&o.stdout);
+                for args in [&["diff", "--numstat"][..], &["diff", "--cached", "--numstat"][..]] {
+                    if let Ok(o) = git_cmd(&root).args(args).output() {
+                        parse_numstat(&String::from_utf8_lossy(&o.stdout), &mut st.changes);
+                    }
+                }
+                // Lignes des nouveaux fichiers : seulement les petits, et pas des milliers
+                // (relu toutes les quelques secondes).
+                for c in st.changes.iter_mut().filter(|c| c.code == '?').take(300) {
+                    let p = root.join(&c.path);
+                    if std::fs::metadata(&p).is_ok_and(|m| m.len() <= 512 * 1024) {
+                        if let Ok(text) = std::fs::read_to_string(&p) {
+                            c.added = text.lines().count();
+                        }
+                    }
+                }
+            }
+            Ok(o) => st.error = Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            Err(_) => st.error = Some(t("git est introuvable").to_string()),
+        }
+        let _ = tx.send(st);
+    });
+    rx
+}
+
+pub(super) fn parse_diff(text: &str) -> Vec<DiffLine> {
+    let mut out = Vec::new();
+    let (mut old, mut new) = (0usize, 0usize);
+    let mut in_hunk = false;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("@@") {
+            // @@ -a,b +c,d @@ contexte
+            let mut it = rest.split_whitespace();
+            old = it.next().and_then(|s| s.trim_start_matches('-').split(',').next()?.parse().ok()).unwrap_or(1);
+            new = it.next().and_then(|s| s.trim_start_matches('+').split(',').next()?.parse().ok()).unwrap_or(1);
+            out.push(DiffLine::Hunk(line.to_string()));
+            in_hunk = true;
+        } else if !in_hunk {
+            continue;
+        } else if let Some(l) = line.strip_prefix('+') {
+            out.push(DiffLine::Add(Some(new), l.to_string()));
+            new += 1;
+        } else if let Some(l) = line.strip_prefix('-') {
+            out.push(DiffLine::Del(Some(old), l.to_string()));
+            old += 1;
+        } else if line.starts_with('\\') {
+            continue;
+        } else {
+            out.push(DiffLine::Ctx(Some(new), line.strip_prefix(' ').unwrap_or(line).to_string()));
+            old += 1;
+            new += 1;
+        }
+        if out.len() > 20_000 {
+            break;
+        }
+    }
+    out
+}
+
+fn spawn_git_diff(root: PathBuf, change: Change) -> Receiver<(String, Vec<DiffLine>)> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let too_big = std::fs::metadata(root.join(&change.path)).is_ok_and(|m| m.len() > 4 * 1024 * 1024);
+        let lines = if change.code == '?' && too_big {
+            vec![DiffLine::Hunk(t("Fichier trop gros pour être affiché").to_string())]
+        } else if change.code == '?' {
+            match std::fs::read(root.join(&change.path)) {
+                Ok(b) if b.contains(&0) => vec![DiffLine::Hunk(t("Fichier binaire").to_string())],
+                Ok(b) => String::from_utf8_lossy(&b).lines().take(5000).enumerate().map(|(i, l)| DiffLine::Add(Some(i + 1), l.to_string())).collect(),
+                Err(e) => vec![DiffLine::Hunk(e.to_string())],
+            }
+        } else {
+            let mut text = String::new();
+            for cached in [false, true] {
+                let mut c = git_cmd(&root);
+                c.args(["diff", "--no-color", "--no-ext-diff"]);
+                if cached {
+                    c.arg("--cached");
+                }
+                c.arg("--").arg(&change.path);
+                if let Ok(o) = c.output() {
+                    text.push_str(&String::from_utf8_lossy(&o.stdout));
+                }
+            }
+            let lines = parse_diff(&text);
+            if lines.is_empty() {
+                vec![DiffLine::Hunk(t("Aucune différence textuelle").to_string())]
+            } else {
+                lines
+            }
+        };
+        let _ = tx.send((change.path, lines));
+    });
+    rx
+}
+
+/// Commit : les fichiers déjà indexés s'il y en a, sinon tous les changements.
+/// Nom de fichier qui contient probablement des secrets.
+pub(super) fn looks_secret(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
+    let exts = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk"];
+    (name.starts_with(".env") && !name.ends_with(".example") && !name.ends_with(".sample") && !name.ends_with(".template"))
+        || exts.iter().any(|e| name.ends_with(e))
+        || matches!(name.as_str(), "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | ".npmrc" | ".pypirc" | ".netrc" | "credentials" | "credentials.json" | "secrets.json" | "service-account.json")
+}
+
+fn spawn_commit(root: PathBuf, message: String, stage_all: bool) -> Receiver<Result<String, String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = |args: &[&str]| -> Result<String, String> {
+            let o = git_cmd(&root).args(args).output().map_err(|_| t("git est introuvable").to_string())?;
+            let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            if o.status.success() {
+                Ok(out)
+            } else {
+                Err(out.trim().to_string())
+            }
+        };
+        let res = (|| {
+            let mut skipped = Vec::new();
+            if stage_all {
+                run(&["add", "-A"])?;
+                // Fichiers sensibles jamais suivis (.env, clés…) : pas d'ajout implicite.
+                let new = run(&["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]).unwrap_or_default();
+                skipped = new.split('\0').filter(|p| !p.is_empty() && looks_secret(p)).map(String::from).collect();
+                if !skipped.is_empty() {
+                    let mut args = vec!["reset", "-q", "--"];
+                    args.extend(skipped.iter().map(String::as_str));
+                    run(&args)?;
+                }
+            }
+            let out = run(&["commit", "-m", &message])?;
+            let mut summary = out.lines().next().unwrap_or("").to_string();
+            if !skipped.is_empty() {
+                summary.push_str(&crate::i18n::tf(" — non inclus par sécurité : {}", &[&skipped.join(", ")]));
+            }
+            Ok(summary)
+        })();
+        let _ = tx.send(res);
+    });
+    rx
+}
+
+// ---------------------------------------------------------------------------
+// Intégration à l'application
+// ---------------------------------------------------------------------------
+
+impl NovaApp {
+    /// Space de l'onglet `i` (dossier courant de son panneau actif).
+    pub(super) fn tab_space(&self, i: usize) -> Option<&PathBuf> {
+        let tab = self.tabs.get(i)?;
+        self.dev.pane_space.get(&tab.focused).or_else(|| tab.tree.leaves().iter().find_map(|l| self.dev.pane_space.get(l)))
+    }
+
+    pub(super) fn active_space(&self) -> Option<PathBuf> {
+        self.tab_space(self.active).cloned()
+    }
+
+    /// L'onglet est-il affiché dans la barre (filtre par Space) ?
+    pub(super) fn dev_tab_visible(&self, i: usize) -> bool {
+        if !self.config.dev_mode || !self.config.dev_filter_tabs {
+            return true;
+        }
+        match (self.tab_space(i), self.active_space()) {
+            (Some(a), Some(b)) => *a == b,
+            _ => true,
+        }
+    }
+
+    /// Met à jour les Spaces et agents des panneaux (toutes les secondes).
+    pub(super) fn dev_scan(&mut self, time: f64) {
+        if !self.config.dev_mode {
+            return;
+        }
+        if self.dev.agents_extra_sig.as_deref() != Some(self.config.dev_agents_extra.as_str()) {
+            self.dev.agents_extra_sig = Some(self.config.dev_agents_extra.clone());
+            self.dev.agents_rx = Some(detect_agents(self.config.dev_agents_extra.clone()));
+        }
+        if let Some(rx) = &self.dev.file_index_rx {
+            if let Ok(idx) = rx.try_recv() {
+                self.dev.file_index = Some(idx);
+                self.dev.file_index_rx = None;
+            }
+        }
+        if let Some(rx) = &self.dev.agents_rx {
+            if let Ok(a) = rx.try_recv() {
+                self.dev.agents = a;
+                self.dev.agents_rx = None;
+            }
+        }
+        let missing = self.tabs.iter().any(|t| !self.dev.scanned.contains(&t.focused));
+        if time - self.dev.last_scan < SCAN_EVERY && !missing {
+            return;
+        }
+        self.dev.last_scan = time;
+        let known: Vec<String> = self
+            .dev
+            .agents
+            .iter()
+            .map(|a| a.bin.clone())
+            .chain(KNOWN_AGENTS.iter().map(|(b, _)| b.to_string()))
+            .collect();
+        let mut spaces = HashMap::new();
+        let mut agents = HashMap::new();
+        let mut fgs = HashMap::new();
+        for (id, pane) in &self.panes {
+            if let Some(cwd) = pane.cwd() {
+                spaces.insert(*id, space_of(&cwd));
+            } else if let Some(old) = self.dev.pane_space.get(id) {
+                spaces.insert(*id, old.clone());
+            }
+            if pane.exited {
+                continue;
+            }
+            // Commande en cours (intégration shell), sinon programme au premier plan.
+            let running = pane.running.and_then(|b| pane.block(b)).and_then(|b| program_of(&b.command));
+            let fg_name = pane.foreground_process();
+            if let Some(f) = &fg_name {
+                fgs.insert(*id, f.clone());
+            }
+            let fg = fg_name.map(|p| p.to_ascii_lowercase());
+            let hit = [running, fg].into_iter().flatten().find(|p| known.iter().any(|k| k == p));
+            if let Some(bin) = hit {
+                agents.insert(*id, bin);
+            }
+        }
+        self.dev.pane_space = spaces;
+        self.dev.pane_agent = agents;
+        self.dev.pane_fg = fgs;
+        self.dev.scanned = self.panes.keys().copied().collect();
+    }
+
+    /// Nom court d'un panneau : agent, programme en cours, sinon le shell.
+    pub(super) fn dev_pane_label(&self, id: u64) -> String {
+        if let Some(bin) = self.dev.pane_agent.get(&id) {
+            return self.agent_name(bin);
+        }
+        if let Some(f) = self.dev.pane_fg.get(&id) {
+            return f.clone();
+        }
+        let shell = if self.config.shell.trim().is_empty() { platform::default_shell() } else { self.config.shell.clone() };
+        program_of(&shell).unwrap_or_else(|| "shell".into())
+    }
+
+    /// Liste des Spaces : ceux ajoutés à la main, puis ceux des onglets ouverts.
+    fn dev_spaces(&self) -> Vec<(PathBuf, bool)> {
+        let mut out: Vec<(PathBuf, bool)> = self.config.dev_spaces.iter().map(|s| (PathBuf::from(s), true)).collect();
+        for i in 0..self.tabs.len() {
+            if let Some(s) = self.tab_space(i) {
+                if !out.iter().any(|(p, _)| p == s) {
+                    out.push((s.clone(), false));
+                }
+            }
+        }
+        out
+    }
+
+    /// Bouton « colonne de gauche » (barre de titre ou d'onglets). true = cliqué.
+    pub(super) fn dev_left_toggle(&self, ui: &mut egui::Ui, fg: Color32) -> bool {
+        let tip = crate::i18n::tf("Afficher / masquer la colonne de gauche ({})", &[&self.bindings.first_shortcut(Action::ToggleDevLeft)]);
+        top_toggle(ui, TopIcon::Sidebar, "", self.config.dev_left, fg).on_hover_text(tip).clicked()
+    }
+
+    /// Boutons Fichiers / Changements (dans un layout de droite à gauche).
+    /// Some(true) = Changements cliqué, Some(false) = Fichiers.
+    pub(super) fn dev_right_toggles(&self, ui: &mut egui::Ui, fg: Color32, compact: bool) -> Option<bool> {
+        let shown = self.config.dev_right;
+        let changes = self.config.dev_right_changes;
+        let n = self.dev_change_count();
+        let (files_label, changes_label) = if compact {
+            (String::new(), if n > 0 { n.to_string() } else { String::new() })
+        } else {
+            (t("Fichiers").to_string(), if n > 0 { format!("{}  {n}", t("Changements")) } else { t("Changements").to_string() })
+        };
+        let shortcut = self.bindings.first_shortcut(Action::ToggleDevRight);
+        let mut out = None;
+        if top_toggle(ui, TopIcon::Changes, &changes_label, shown && changes, fg)
+            .on_hover_text(crate::i18n::tf("Changements git — cliquer à nouveau pour masquer ({})", &[&shortcut]))
+            .clicked()
+        {
+            out = Some(true);
+        }
+        if top_toggle(ui, TopIcon::Files, &files_label, shown && !changes, fg)
+            .on_hover_text(crate::i18n::tf("Fichiers du projet — cliquer à nouveau pour masquer ({})", &[&shortcut]))
+            .clicked()
+        {
+            out = Some(false);
+        }
+        out
+    }
+
+    /// Bouton déjà actif : masque la colonne ; sinon l'affiche sur cette vue.
+    pub(super) fn dev_right_click(&mut self, changes: bool) {
+        if self.config.dev_right && self.config.dev_right_changes == changes {
+            self.config.dev_right = false;
+        } else {
+            self.config.dev_right = true;
+            self.config.dev_right_changes = changes;
+        }
+        self.config_dirty = true;
+    }
+
+    /// Lance l'indexation des fichiers du Space actif (pour la palette).
+    pub(super) fn dev_index_files(&mut self) {
+        if !self.config.dev_mode || self.dev.file_index_rx.is_some() {
+            return;
+        }
+        let Some(root) = self.active_space() else { return };
+        let hidden = self.config.dev_show_hidden;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let files = index_files(&root, hidden).into_iter().map(|f| { let lower = f.to_lowercase(); (f, lower) }).collect();
+            let _ = tx.send((root, files));
+        });
+        self.dev.file_index_rx = Some(rx);
+    }
+
+    /// Éléments de la palette propres au mode développeur.
+    pub(super) fn dev_palette_items(&self, query: &str) -> Vec<(PaletteItem, String, String)> {
+        let q = query.trim().to_lowercase();
+        let mut out = Vec::new();
+        for (path, _) in self.dev_spaces() {
+            let name = display_name(&path);
+            if fuzzy_match(&q, &format!("{name} space projet")) {
+                out.push((PaletteItem::Space(path.clone()), crate::i18n::tf("◆ Space : {}", &[&name]), tilde(&path)));
+            }
+        }
+        let space = self.active_space();
+        if let Some((root, files)) = self.dev.file_index.as_ref().filter(|(r, _)| Some(r) == space.as_ref()) {
+            let mut hits: Vec<(u8, &String)> = files
+                .iter()
+                .filter_map(|(f, lower)| {
+                    let name = lower.rsplit('/').next().unwrap_or(lower);
+                    // Nom exact, début du nom, dans le nom, dans le chemin.
+                    let rank = if name == q {
+                        0
+                    } else if name.starts_with(&q) {
+                        1
+                    } else if name.contains(&q) {
+                        2
+                    } else if fuzzy_match(&q, lower) || subsequence(&q, name) {
+                        3
+                    } else {
+                        return None;
+                    };
+                    Some((rank, f))
+                })
+                .collect();
+            hits.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.len().cmp(&b.1.len())));
+            for (_, f) in hits.into_iter().take(40) {
+                let name = f.rsplit('/').next().unwrap_or(f);
+                out.push((PaletteItem::File(root.join(f)), format!("▤ {name}"), truncate(f, 48)));
+            }
+        }
+        out.push((PaletteItem::Run(query.trim().to_string()), crate::i18n::tf("›_ Lancer : {}", &[&truncate(query.trim(), 50)]), t("dans le terminal").to_string()));
+        out
+    }
+
+    pub(super) fn dev_open_path(&mut self, p: PathBuf) {
+        if self.config.dev_open_inline {
+            self.dev_apply(vec![DevCmd::ViewFile(p)]);
+        } else {
+            self.dev_apply(vec![DevCmd::OpenFile(p)]);
+        }
+    }
+
+    pub(super) fn dev_activate_space(&mut self, p: PathBuf) {
+        self.dev_apply(vec![DevCmd::ActivateSpace(p)]);
+    }
+
+    /// Nombre de fichiers modifiés du Space actif (0 si inconnu).
+    pub(super) fn dev_change_count(&self) -> usize {
+        let space = self.active_space();
+        self.dev.git.as_ref().filter(|g| Some(&g.root) == space.as_ref()).map(|g| g.changes.len()).unwrap_or(0)
+    }
+
+    fn agent_name(&self, bin: &str) -> String {
+        self.dev
+            .agents
+            .iter()
+            .find(|a| a.bin == bin)
+            .map(|a| a.name.clone())
+            .or_else(|| KNOWN_AGENTS.iter().find(|(b, _)| *b == bin).map(|(_, n)| n.to_string()))
+            .unwrap_or_else(|| bin.to_string())
+    }
+
+    fn panel_fill(&self) -> Color32 {
+        let s = surface_color(&self.theme);
+        let a = (self.config.dev_panel_opacity.clamp(0.0, 1.0) * self.config.opacity.clamp(0.15, 1.0) * 255.0) as u8;
+        Color32::from_rgba_unmultiplied(s.r(), s.g(), s.b(), a)
+    }
+
+    /// Ouvre un onglet dans `dir` et y lance éventuellement une commande.
+    fn dev_open_tab(&mut self, dir: PathBuf, command: Option<&str>, title: Option<String>) {
+        let dir = Some(dir).filter(|d| d.is_dir()).or_else(|| self.start_cwd());
+        if let Some(id) = self.spawn_pane(dir.clone()) {
+            let mut tab = Tab::new(id);
+            tab.title = title;
+            self.tabs.push(tab);
+            self.active = self.tabs.len() - 1;
+            if let Some(d) = dir {
+                self.dev.pane_space.insert(id, space_of(&d));
+            }
+            if let Some(cmd) = command {
+                if let Some(p) = self.panes.get_mut(&id) {
+                    p.write_input(format!("{cmd}\r").as_bytes());
+                }
+            }
+        }
+    }
+
+    fn shell_is_cmd(&self) -> bool {
+        let shell = if self.config.shell.trim().is_empty() { platform::default_shell() } else { self.config.shell.clone() };
+        program_of(&shell).is_some_and(|p| p == "cmd")
+    }
+
+    /// Dossier où ouvrir un nouvel onglet en mode développeur.
+    pub(super) fn dev_new_tab_dir(&self) -> Option<PathBuf> {
+        self.focused_id().and_then(|id| self.panes.get(&id)).and_then(|p| p.cwd()).or_else(|| self.active_space())
+    }
+
+    fn dev_apply(&mut self, cmds: Vec<DevCmd>) {
+        for c in cmds {
+            match c {
+                DevCmd::ActivateSpace(dir) => {
+                    // Onglet le plus récent de ce Space, sinon un nouveau terminal.
+                    match (0..self.tabs.len()).rev().find(|i| self.tab_space(*i) == Some(&dir)) {
+                        Some(i) => self.set_active(i),
+                        None => self.dev_open_tab(dir, None, None),
+                    }
+                    self.dev.selected_change = None;
+                    self.dev.diff = None;
+                }
+                DevCmd::NewTerminal(dir) => self.dev_open_tab(dir, None, None),
+                DevCmd::LaunchAgent(dir, a) => {
+                    let name = a.name.clone();
+                    self.dev_open_tab(dir, Some(&a.command), Some(name.clone()));
+                    self.toast(crate::i18n::tf("{} lancé", &[&name]));
+                }
+                DevCmd::HideAgent(bin) => {
+                    if !self.config.dev_agents_hidden.contains(&bin) {
+                        self.config.dev_agents_hidden.push(bin);
+                        self.config_dirty = true;
+                    }
+                }
+                DevCmd::PinSpace(p) => {
+                    let s = p.display().to_string();
+                    if !self.config.dev_spaces.contains(&s) {
+                        self.config.dev_spaces.push(s);
+                        self.config_dirty = true;
+                        self.toast(crate::i18n::tf("Space « {} » ajouté", &[&display_name(&p)]));
+                    }
+                }
+                DevCmd::UnpinSpace(p) => {
+                    let s = p.display().to_string();
+                    self.config.dev_spaces.retain(|x| *x != s);
+                    self.config_dirty = true;
+                }
+                DevCmd::OpenFolder(p) => open_external(&p.display().to_string()),
+                DevCmd::FocusPane(id) => {
+                    if let Some(i) = self.tabs.iter().position(|t| t.tree.leaves().contains(&id)) {
+                        self.set_active(i);
+                        self.set_focus(id);
+                    }
+                }
+                DevCmd::OpenFile(p) => self.open_target(Target::File { path: p, line: None, col: None }),
+                DevCmd::ViewFile(p) => self.dev_navigate(Some(p)),
+                DevCmd::CloseFile => self.dev_navigate(None),
+                DevCmd::SaveFile => self.dev_save_file(),
+                DevCmd::AutoSave => self.dev_save_if_dirty(),
+                DevCmd::ReloadFile => {
+                    if let Some(f) = &mut self.dev.open_file {
+                        if let Err(e) = f.reload() {
+                            self.toast(e);
+                        }
+                    }
+                }
+                DevCmd::ResolvePending(choice) => {
+                    let Some(target) = self.dev.pending_nav.take() else { continue };
+                    match choice {
+                        None => {}
+                        Some(save) => {
+                            if save {
+                                self.dev_save_file();
+                                if self.dev.open_file.as_ref().is_some_and(|f| f.dirty()) {
+                                    continue; // échec de l'enregistrement : on reste
+                                }
+                            }
+                            self.dev.open_file = None;
+                            self.dev_navigate(target);
+                        }
+                    }
+                }
+                DevCmd::InsertPath(p) => {
+                    if let Some(id) = self.focused_id() {
+                        let base = self.panes.get(&id).and_then(|pane| pane.cwd());
+                        let rel = base.as_deref().and_then(|b| p.strip_prefix(b).ok()).filter(|r| !r.as_os_str().is_empty());
+                        match shell_quote(&rel.unwrap_or(&p).display().to_string(), self.shell_is_cmd()) {
+                            Some(text) => {
+                                if let Some(pane) = self.panes.get_mut(&id) {
+                                    pane.write_input(format!("{text} ").as_bytes());
+                                }
+                                self.clear_egui_focus();
+                            }
+                            None => self.toast(t("Nom de fichier avec des caractères de contrôle : non inséré")),
+                        }
+                    }
+                }
+                DevCmd::CopyPath(p) => {
+                    self.ctx.copy_text(p.display().to_string());
+                    self.toast(t("Chemin copié"));
+                }
+                DevCmd::CdTo(dir) => {
+                    if let Some(id) = self.focused_id() {
+                        match shell_quote(&dir.display().to_string(), self.shell_is_cmd()) {
+                            Some(q) => self.insert_command(id, &format!("cd {q}"), true),
+                            None => self.toast(t("Nom de fichier avec des caractères de contrôle : non inséré")),
+                        }
+                    }
+                }
+                DevCmd::AddSpaceDialog => {
+                    let start = self.active_space().and_then(|s| s.parent().map(PathBuf::from)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+                    self.dev.picker = Some(SpacePicker { path_text: start.display().to_string(), dir: start });
+                }
+                DevCmd::Settings => {
+                    // Directement sur la page du mode développeur (agents, éditeur…).
+                    self.settings_ui.page = settings::Page::Dev;
+                    self.settings_open = true;
+                }
+                DevCmd::SelectChange(path) => {
+                    self.dev.selected_change = Some(path.clone());
+                    if let Some(st) = &self.dev.git {
+                        if let Some(c) = st.changes.iter().find(|c| c.path == path) {
+                            self.dev.diff_rx = Some(spawn_git_diff(st.root.clone(), c.clone()));
+                        }
+                    }
+                }
+                DevCmd::Palette => self.open_palette(PaletteMode::All),
+                DevCmd::RefreshGit => {
+                    self.dev.git_at = -10.0;
+                    self.dev.dir_cache.clear();
+                    self.dev.flat_cache = None;
+                }
+                DevCmd::Commit => {
+                    let msg = self.dev.commit_msg.trim().to_string();
+                    let Some(st) = &self.dev.git else { continue };
+                    if msg.is_empty() {
+                        self.toast(t("Écrivez d'abord un message de commit"));
+                        continue;
+                    }
+                    if st.changes.is_empty() || self.dev.commit_rx.is_some() {
+                        continue;
+                    }
+                    let stage_all = !st.changes.iter().any(|c| c.staged);
+                    self.dev.commit_rx = Some(spawn_commit(st.root.clone(), msg, stage_all));
+                }
+            }
+        }
+    }
+
+    /// Ouvre un fichier dans l'éditeur (None = retour à l'arborescence), en
+    /// protégeant les modifications non enregistrées.
+    fn dev_navigate(&mut self, target: Option<PathBuf>) {
+        // Enregistrement automatique actif : changer de fichier enregistre le précédent.
+        if self.config.editor_autosave != crate::config::AutoSave::Off && self.dev.open_file.as_ref().is_some_and(|f| Some(&f.path) != target.as_ref()) {
+            self.dev_save_if_dirty();
+        }
+        if self.dev.open_file.as_ref().is_some_and(|f| f.dirty() && Some(&f.path) != target.as_ref()) {
+            self.dev.pending_nav = Some(target);
+            return;
+        }
+        self.dev.open_error = None;
+        self.dev.hl_cache = None;
+        match target {
+            None => self.dev.open_file = None,
+            Some(p) => {
+                if self.dev.open_file.as_ref().is_some_and(|f| f.path == p) {
+                    return;
+                }
+                self.dev.selected_file = Some(p.clone());
+                self.config.dev_right_changes = false;
+                self.config.dev_right = true;
+                self.config_dirty = true;
+                match OpenFile::open(&p) {
+                    Ok(f) => self.dev.open_file = Some(f),
+                    Err(e) => {
+                        self.dev.open_file = None;
+                        self.dev.open_error = Some((p, e));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Enregistrement automatique : discret, et seulement s'il y a des changements.
+    pub(super) fn dev_save_if_dirty(&mut self) {
+        if self.dev.open_file.as_ref().is_some_and(|f| f.dirty() && !f.readonly) {
+            self.dev_save(false);
+        }
+    }
+
+    fn dev_save_file(&mut self) {
+        self.dev_save(true);
+    }
+
+    fn dev_save(&mut self, notify: bool) {
+        let Some(f) = &mut self.dev.open_file else { return };
+        // Nettoyage sans toucher au texte quand rien n'a changé (pas de « modifié » fantôme).
+        if f.dirty() {
+            f.tidy(self.config.editor_trim_trailing, self.config.editor_final_newline);
+        }
+        let name = display_name(&f.path);
+        match f.save() {
+            Ok(()) => {
+                if notify {
+                    self.toast(crate::i18n::tf("{} enregistré", &[&name]));
+                }
+                self.dev.git_at = -10.0;
+            }
+            Err(e) => self.toast(crate::i18n::tf("Enregistrement impossible : {}", &[&e])),
+        }
+    }
+
+    /// git : relance `status` régulièrement, récupère les résultats des fils.
+    fn dev_poll_git(&mut self, time: f64, root: Option<&Path>) {
+        if let Some(rx) = &self.dev.git_rx {
+            if let Ok(st) = rx.try_recv() {
+                // Le fichier sélectionné a disparu (commité, annulé) : on oublie son diff.
+                if let Some(sel) = &self.dev.selected_change {
+                    if !st.changes.iter().any(|c| &c.path == sel) {
+                        self.dev.selected_change = None;
+                        self.dev.diff = None;
+                    } else if self.dev.git.as_ref().map(|g| &g.changes) != Some(&st.changes) {
+                        if let Some(c) = st.changes.iter().find(|c| &c.path == sel) {
+                            self.dev.diff_rx = Some(spawn_git_diff(st.root.clone(), c.clone()));
+                        }
+                    }
+                }
+                self.dev.git = Some(st);
+                self.dev.git_rx = None;
+            }
+        }
+        if let Some(rx) = &self.dev.diff_rx {
+            if let Ok(d) = rx.try_recv() {
+                self.dev.diff = Some(d);
+                self.dev.diff_rx = None;
+            }
+        }
+        if let Some(rx) = &self.dev.commit_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.dev.commit_rx = None;
+                match res {
+                    Ok(summary) => {
+                        self.dev.commit_msg.clear();
+                        self.toast(crate::i18n::tf("Commit créé : {}", &[&truncate(&summary, 60)]));
+                    }
+                    Err(e) => self.toast(crate::i18n::tf("Commit impossible : {}", &[&truncate(&e, 160)])),
+                }
+                self.dev.git_at = -10.0;
+            }
+        }
+        let Some(root) = root else { return };
+        let other_root = self.dev.git.as_ref().is_some_and(|g| g.root != root);
+        if other_root {
+            self.dev.git = None;
+            self.dev.selected_change = None;
+            self.dev.diff = None;
+        }
+        // Fenêtre en arrière-plan : moins souvent (rien ne s'affiche de toute façon).
+        let every = if self.ctx.input(|i| i.focused) { GIT_EVERY } else { GIT_EVERY * 5.0 };
+        if self.dev.git_rx.is_none() && (other_root || self.dev.git.is_none() || time - self.dev.git_at > every) {
+            self.dev.git_at = time;
+            if root.join(".git").exists() {
+                self.dev.git_rx = Some(spawn_git_status(root.to_path_buf()));
+            } else {
+                self.dev.git = Some(GitStatus { root: root.to_path_buf(), changes: Vec::new(), error: Some(t("Ce dossier n'est pas un dépôt git").to_string()) });
+            }
+        }
+    }
+
+    /// Les deux colonnes (avant la barre d'onglets : elles prennent toute la hauteur).
+    pub(super) fn render_dev_panels(&mut self, ctx: &egui::Context, time: f64) {
+        if !self.config.dev_mode || self.quake {
+            return;
+        }
+        let space = self.active_space();
+        // Le statut sert aussi à colorer l'arborescence : on le lit dès que la colonne est là.
+        let need_git = self.config.dev_right;
+        self.dev_poll_git(time, if need_git { space.as_deref() } else { None });
+        if need_git || self.dev.git_rx.is_some() || self.dev.commit_rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        let mut cmds = Vec::new();
+        if self.config.dev_left {
+            self.render_dev_left(ctx, time, space.as_deref(), &mut cmds);
+        }
+        if self.config.dev_right {
+            self.render_dev_right(ctx, time, space.as_deref(), &mut cmds);
+        }
+        self.render_space_picker(ctx, &mut cmds);
+        // Éditeur masqué (autre vue, colonne fermée) : c'est aussi le quitter.
+        if !std::mem::take(&mut self.dev.editor_drawn) && std::mem::take(&mut self.dev.editor_had_focus) && self.config.editor_autosave == crate::config::AutoSave::FocusLost {
+            cmds.push(DevCmd::AutoSave);
+        }
+        self.dev_apply(cmds);
+    }
+
+    fn render_dev_left(&mut self, ctx: &egui::Context, time: f64, space: Option<&Path>, cmds: &mut Vec<DevCmd>) {
+        let fg = rgb(self.theme.foreground);
+        let dim = fg.gamma_multiply(0.55);
+        let accent = rgb(self.theme.cursor);
+        let radius = self.window_radius();
+        let spaces = self.dev_spaces();
+        let agent_defs: Vec<AgentDef> = self.dev.agents.iter().filter(|a| !self.config.dev_agents_hidden.contains(&a.bin)).cloned().collect();
+        // Panneaux où tourne un agent : (id, nom, space, actif, depuis).
+        let mut running: Vec<(u64, String, String, bool, u64)> = self
+            .dev
+            .pane_agent
+            .iter()
+            .filter_map(|(id, bin)| {
+                let p = self.panes.get(id)?;
+                let since = p.last_output.elapsed().as_secs();
+                let busy = p.last_output.elapsed().as_secs_f32() < 1.5;
+                let sp = self.dev.pane_space.get(id).map(|s| display_name(s)).unwrap_or_default();
+                Some((*id, self.agent_name(bin), sp, busy, since))
+            })
+            .collect();
+        running.sort_by(|a, b| b.3.cmp(&a.3).then(a.4.cmp(&b.4)));
+        if running.iter().any(|r| r.3) {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        } else if !running.is_empty() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        let focused = self.focused_id();
+        let new_dir = self.dev_new_tab_dir();
+        let palette_key = self.bindings.first_shortcut(Action::CommandPalette);
+        let mut left_dy = 0.0;
+        let resp = egui::SidePanel::left("dev_left")
+            .resizable(true)
+            .default_width(self.config.dev_left_width)
+            .width_range(150.0..=520.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(self.panel_fill())
+                    .inner_margin(egui::Margin::symmetric(8, 8))
+                    .corner_radius(CornerRadius { nw: 0, ne: 0, sw: radius, se: 0 }),
+            )
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                // « Rechercher ou lancer » : ouvre la palette (fichiers, Spaces, commandes).
+                let (rect, sr) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+                ui.painter().rect(rect, 7.0, fg.gamma_multiply(if sr.hovered() { 0.09 } else { 0.05 }), Stroke::new(1.0, fg.gamma_multiply(0.08)), egui::StrokeKind::Inside);
+                let c = Pos2::new(rect.left() + 13.0, rect.center().y);
+                ui.painter().circle_stroke(c - Vec2::new(1.0, 1.0), 4.0, Stroke::new(1.2, dim));
+                ui.painter().line_segment([c + Vec2::new(2.0, 2.0), c + Vec2::new(5.0, 5.0)], Stroke::new(1.2, dim));
+                ui.painter().text(Pos2::new(rect.left() + 26.0, rect.center().y), egui::Align2::LEFT_CENTER, t("Rechercher ou lancer"), egui::FontId::proportional(12.5), dim);
+                ui.painter().text(Pos2::new(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, &palette_key, egui::FontId::proportional(11.0), dim.gamma_multiply(0.8));
+                if sr.on_hover_text(t("Fichiers du projet, Spaces, actions ou commande à lancer")).clicked() {
+                    cmds.push(DevCmd::Palette);
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(t("SPACES")).small().strong().color(dim));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if flat_button(ui, "+", fg).on_hover_text(t("Ajouter un Space (un dossier de projet)")).clicked() {
+                            cmds.push(DevCmd::AddSpaceDialog);
+                        }
+                    });
+                });
+                let left_span = (ui.available_height() - 40.0).max(120.0);
+                let spaces_h = (left_span * self.config.dev_left_split.clamp(0.15, 0.85)).max(50.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("dev_spaces")
+                    .max_height(spaces_h)
+                    .min_scrolled_height(spaces_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if spaces.is_empty() {
+                            ui.label(egui::RichText::new(t("Aucun Space")).small().color(dim));
+                        }
+                        for (path, pinned) in &spaces {
+                            let active = space == Some(path.as_path());
+                            let n_tabs = (0..self.tabs.len()).filter(|i| self.tab_space(*i) == Some(path)).count();
+                            let missing = !path.is_dir();
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+                            let painter = ui.painter();
+                            if active {
+                                painter.rect_filled(rect, 6.0, fg.gamma_multiply(0.10));
+                            } else if resp.hovered() {
+                                painter.rect_filled(rect, 6.0, fg.gamma_multiply(0.05));
+                            }
+                            let dot = space_color(&self.theme, path);
+                            painter.circle_filled(Pos2::new(rect.left() + 12.0, rect.center().y), 3.5, if missing { dim } else { dot });
+                            let name = display_name(path);
+                            let text_color = if active { fg } else { fg.gamma_multiply(0.8) };
+                            let galley = painter.layout_no_wrap(name, egui::FontId::proportional(13.5), text_color);
+                            let max_w = rect.width() - 50.0;
+                            let clip = Rect::from_min_max(rect.min, Pos2::new(rect.left() + 24.0 + max_w, rect.max.y));
+                            ui.painter().with_clip_rect(clip).galley(Pos2::new(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0), galley, text_color);
+                            let right = if n_tabs > 0 { n_tabs.to_string() } else if *pinned { "·".into() } else { String::new() };
+                            ui.painter().text(Pos2::new(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, right, egui::FontId::proportional(11.5), dim);
+                            if resp.clicked() && !missing {
+                                cmds.push(DevCmd::ActivateSpace(path.clone()));
+                            }
+                            let resp = resp.on_hover_text(tilde(path));
+                            resp.context_menu(|ui| {
+                                if ui.button(t("Nouveau terminal ici")).clicked() {
+                                    cmds.push(DevCmd::NewTerminal(path.clone()));
+                                    ui.close_menu();
+                                }
+                                if !agent_defs.is_empty() {
+                                    ui.menu_button(t("Lancer un agent"), |ui| {
+                                        for a in &agent_defs {
+                                            if ui.button(&a.name).clicked() {
+                                                cmds.push(DevCmd::LaunchAgent(path.clone(), a.clone()));
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    });
+                                }
+                                if ui.button(t("Ouvrir le dossier")).clicked() {
+                                    cmds.push(DevCmd::OpenFolder(path.clone()));
+                                    ui.close_menu();
+                                }
+                                if ui.button(t("Copier le chemin")).clicked() {
+                                    cmds.push(DevCmd::CopyPath(path.clone()));
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if *pinned {
+                                    if ui.button(t("Retirer de la liste")).clicked() {
+                                        cmds.push(DevCmd::UnpinSpace(path.clone()));
+                                        ui.close_menu();
+                                    }
+                                } else if ui.button(t("Garder dans la liste")).clicked() {
+                                    cmds.push(DevCmd::PinSpace(path.clone()));
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                    });
+                let dy = split_handle(ui, fg);
+                if dy != 0.0 {
+                    left_dy = dy / left_span;
+                }
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{}  {}", t("AGENTS"), running.len())).small().strong().color(dim));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button(egui::RichText::new("+").color(fg), |ui| {
+                            agent_menu(ui, &agent_defs, new_dir.as_ref(), cmds);
+                        })
+                        .response
+                        .on_hover_text(t("Lancer un agent d'IA dans ce Space"));
+                    });
+                });
+                egui::ScrollArea::vertical().id_salt("dev_agents").auto_shrink([false, false]).show(ui, |ui| {
+                    if running.is_empty() {
+                        let msg = if agent_defs.is_empty() {
+                            if self.dev.agents_rx.is_some() { t("Recherche des agents installés…") } else { t("Aucun agent d'IA trouvé sur cet ordinateur (Paramètres → Fenêtre pour en ajouter).") }
+                        } else {
+                            t("Aucun agent lancé. « + » pour en démarrer un.")
+                        };
+                        ui.add(egui::Label::new(egui::RichText::new(msg).small().color(dim)).wrap());
+                    }
+                    for (id, name, sp, busy, since) in &running {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+                        let painter = ui.painter();
+                        if focused == Some(*id) {
+                            painter.rect_filled(rect, 6.0, fg.gamma_multiply(0.10));
+                        } else if resp.hovered() {
+                            painter.rect_filled(rect, 6.0, fg.gamma_multiply(0.05));
+                        }
+                        let c = Pos2::new(rect.left() + 12.0, rect.center().y);
+                        if *busy {
+                            let pulse = 0.55 + 0.45 * ((time * 4.0).sin() as f32).abs();
+                            painter.circle_filled(c, 4.0, rgb(self.theme.ansi[2]).gamma_multiply(pulse));
+                        } else {
+                            painter.circle_stroke(c, 3.5, Stroke::new(1.2, dim));
+                        }
+                        let label = format!("{name}  ·  {sp}");
+                        let clip = Rect::from_min_max(rect.min, Pos2::new(rect.right() - 44.0, rect.max.y));
+                        painter.with_clip_rect(clip).text(Pos2::new(rect.left() + 24.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), fg.gamma_multiply(0.9));
+                        let state = if *busy { t("au travail") } else { &fmt_ago(*since) };
+                        painter.text(Pos2::new(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, state, egui::FontId::proportional(11.0), if *busy { accent } else { dim });
+                        let tip = if *busy { t("Au travail (sortie récente)") } else { t("Inactif : attend peut-être votre réponse") };
+                        if resp.on_hover_text(tip).clicked() {
+                            cmds.push(DevCmd::FocusPane(*id));
+                        }
+                    }
+                });
+            });
+        if left_dy != 0.0 {
+            self.config.dev_left_split = (self.config.dev_left_split + left_dy).clamp(0.15, 0.85);
+            self.config_dirty = true;
+        }
+        let w = resp.response.rect.width();
+        if (w - self.config.dev_left_width).abs() > 1.0 && !ctx.input(|i| i.pointer.any_down()) {
+            self.config.dev_left_width = w.round();
+            self.config_dirty = true;
+        }
+    }
+
+    fn render_dev_right(&mut self, ctx: &egui::Context, time: f64, space: Option<&Path>, cmds: &mut Vec<DevCmd>) {
+        let fg = rgb(self.theme.foreground);
+        let dim = fg.gamma_multiply(0.55);
+        let radius = self.window_radius();
+        let fill = self.panel_fill();
+        let mut tab = if self.config.dev_right_changes { RightTab::Changes } else { RightTab::Files };
+        let tab_bar = self.tab_bar_visible();
+        let n_changes = self.dev.git.as_ref().filter(|g| Some(g.root.as_path()) == space).map(|g| g.changes.len());
+        let resp = egui::SidePanel::right("dev_right")
+            .resizable(true)
+            .default_width(self.config.dev_right_width)
+            .width_range(180.0..=900.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(fill)
+                    .inner_margin(egui::Margin::symmetric(8, 8))
+                    .corner_radius(CornerRadius { nw: 0, ne: 0, sw: 0, se: radius }),
+            )
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    let label = match n_changes {
+                        Some(n) if n > 0 => format!("{}  {n}", t("Changements")),
+                        _ => t("Changements").to_string(),
+                    };
+                    if tab_bar {
+                        // Les boutons Fichiers / Changements sont dans la barre du haut.
+                        let title = if tab == RightTab::Files { t("Fichiers").to_string() } else { label };
+                        ui.label(egui::RichText::new(title).strong().color(fg));
+                    } else {
+                        ui.selectable_value(&mut tab, RightTab::Files, t("Fichiers"));
+                        ui.selectable_value(&mut tab, RightTab::Changes, label);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if flat_button(ui, "⟳", fg).on_hover_text(t("Actualiser")).clicked() {
+                            cmds.push(DevCmd::RefreshGit);
+                        }
+                        if tab == RightTab::Files && self.dev.open_file.is_none() && self.dev.open_error.is_none() {
+                            let eye = if self.config.dev_show_hidden { "◉" } else { "○" };
+                            if flat_button(ui, eye, fg).on_hover_text(t("Afficher / masquer les fichiers cachés")).clicked() {
+                                self.config.dev_show_hidden = !self.config.dev_show_hidden;
+                                self.dev.dir_cache.clear();
+                                self.config_dirty = true;
+                            }
+                        }
+                    });
+                });
+                let Some(root) = space else {
+                    ui.label(egui::RichText::new(t("Dossier courant inconnu")).small().color(dim));
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(display_name(root)).strong().color(fg)).truncate()).on_hover_text(tilde(root));
+                    if let Some(b) = self.dev.branch(root, time) {
+                        branch_label(ui, &b, dim);
+                    }
+                });
+                ui.separator();
+                match tab {
+                    RightTab::Files if self.dev.open_file.is_some() || self.dev.open_error.is_some() => self.render_editor(ui, time, cmds),
+                    RightTab::Files => self.render_files(ui, time, root, cmds),
+                    RightTab::Changes => self.render_changes(ui, cmds),
+                }
+            });
+        let changes = tab == RightTab::Changes;
+        if changes != self.config.dev_right_changes {
+            self.config.dev_right_changes = changes;
+            self.config_dirty = true;
+        }
+        let w = resp.response.rect.width();
+        if (w - self.config.dev_right_width).abs() > 1.0 && !ctx.input(|i| i.pointer.any_down()) {
+            self.config.dev_right_width = w.round();
+            self.config_dirty = true;
+        }
+    }
+
+    fn render_files(&mut self, ui: &mut egui::Ui, time: f64, root: &Path, cmds: &mut Vec<DevCmd>) {
+        let fg = rgb(self.theme.foreground);
+        let dim = fg.gamma_multiply(0.55);
+        let rows = self.dev.flatten(root, time, self.config.dev_show_hidden);
+        // Couleur git des fichiers (si le statut de ce dépôt est connu).
+        let mut git_marks: HashMap<PathBuf, char> = HashMap::new();
+        if let Some(g) = self.dev.git.as_ref().filter(|g| g.root == root) {
+            for c in &g.changes {
+                git_marks.insert(g.root.join(&c.path), c.code);
+            }
+        }
+        let mark_color = |code: char| match code {
+            '?' | 'A' => rgb(self.theme.ansi[2]),
+            'D' | 'U' => rgb(self.theme.ansi[1]),
+            _ => rgb(self.theme.ansi[3]),
+        };
+        if rows.is_empty() {
+            ui.label(egui::RichText::new(t("Dossier vide ou illisible")).small().color(dim));
+            return;
+        }
+        let row_h = 22.0;
+        let mut toggle: Option<PathBuf> = None;
+        egui::ScrollArea::vertical().id_salt(("dev_files", root)).auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
+            for (depth, e) in &rows[range] {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
+                let painter = ui.painter();
+                let selected = self.dev.selected_file.as_ref() == Some(&e.path);
+                if selected {
+                    painter.rect_filled(rect, 4.0, fg.gamma_multiply(0.10));
+                } else if resp.hovered() {
+                    painter.rect_filled(rect, 4.0, fg.gamma_multiply(0.05));
+                }
+                let x = rect.left() + 4.0 + *depth as f32 * 14.0;
+                let cy = rect.center().y;
+                if e.is_dir {
+                    let open = self.dev.expanded.contains(&e.path);
+                    painter.text(Pos2::new(x + 5.0, cy), egui::Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, egui::FontId::proportional(11.0), dim);
+                }
+                paint_fs_icon(painter, Pos2::new(x + 20.0, cy), e.is_dir, dim);
+                let color = git_marks.get(&e.path).map(|c| mark_color(*c)).unwrap_or(if e.is_dir { fg } else { fg.gamma_multiply(0.85) });
+                let clip = Rect::from_min_max(rect.min, Pos2::new(rect.right() - 4.0, rect.max.y));
+                painter.with_clip_rect(clip).text(Pos2::new(x + 32.0, cy), egui::Align2::LEFT_CENTER, &e.name, egui::FontId::proportional(13.0), color);
+                if resp.clicked() {
+                    if e.is_dir {
+                        toggle = Some(e.path.clone());
+                    } else if self.config.dev_open_inline {
+                        cmds.push(DevCmd::ViewFile(e.path.clone()));
+                    } else {
+                        cmds.push(DevCmd::OpenFile(e.path.clone()));
+                    }
+                }
+                let tip = if e.is_dir { t("Clic : ouvrir / fermer · clic droit : options") } else { t("Clic : ouvrir ici · clic droit : éditeur externe, insérer le chemin…") };
+                let resp = resp.on_hover_text_at_pointer(tip);
+                resp.context_menu(|ui| {
+                    if !e.is_dir && ui.button(t("Ouvrir ici (modifier)")).clicked() {
+                        cmds.push(DevCmd::ViewFile(e.path.clone()));
+                        ui.close_menu();
+                    }
+                    if !e.is_dir && ui.button(t("Ouvrir dans l'éditeur externe")).clicked() {
+                        cmds.push(DevCmd::OpenFile(e.path.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button(t("Insérer le chemin dans le terminal")).clicked() {
+                        cmds.push(DevCmd::InsertPath(e.path.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button(t("Copier le chemin")).clicked() {
+                        cmds.push(DevCmd::CopyPath(e.path.clone()));
+                        ui.close_menu();
+                    }
+                    let dir = if e.is_dir { e.path.clone() } else { e.path.parent().map(PathBuf::from).unwrap_or_else(|| root.to_path_buf()) };
+                    ui.separator();
+                    if ui.button(t("Aller dans ce dossier (cd)")).clicked() {
+                        cmds.push(DevCmd::CdTo(dir.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button(t("Nouveau terminal ici")).clicked() {
+                        cmds.push(DevCmd::NewTerminal(dir.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button(t("Ouvrir le dossier")).clicked() {
+                        cmds.push(DevCmd::OpenFolder(dir));
+                        ui.close_menu();
+                    }
+                });
+            }
+        });
+        if let Some(p) = toggle {
+            if !self.dev.expanded.remove(&p) {
+                self.dev.expanded.insert(p);
+            }
+            self.dev.flat_cache = None;
+        }
+    }
+
+    fn render_editor(&mut self, ui: &mut egui::Ui, time: f64, cmds: &mut Vec<DevCmd>) {
+        let fg = rgb(self.theme.foreground);
+        let dim = fg.gamma_multiply(0.55);
+        let warn = rgb(self.theme.ansi[3]);
+        if let Some((path, err)) = &self.dev.open_error {
+            ui.horizontal(|ui| {
+                if flat_button(ui, "←", fg).on_hover_text(t("Retour aux fichiers")).clicked() {
+                    cmds.push(DevCmd::CloseFile);
+                }
+                ui.add(egui::Label::new(egui::RichText::new(display_name(path)).strong().color(fg)).truncate());
+            });
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(egui::RichText::new(err).small().color(dim)).wrap());
+            if ui.button(t("Ouvrir dans l'éditeur externe")).clicked() {
+                cmds.push(DevCmd::OpenFile(path.clone()));
+            }
+            return;
+        }
+        let auto_reload = self.config.editor_auto_reload;
+        let reloaded = self.dev.open_file.as_mut().is_some_and(|f| f.check_disk(time, auto_reload));
+        if reloaded {
+            self.dev.hl_cache = None;
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        let Some(f) = &self.dev.open_file else { return };
+        let dirty = f.dirty();
+        let (path, readonly, disk_changed) = (f.path.clone(), f.readonly, f.disk_changed);
+        let save_key = if cfg!(target_os = "macos") { "Cmd+S" } else { "Ctrl+S" };
+        ui.horizontal(|ui| {
+            if flat_button(ui, "←", fg).on_hover_text(t("Retour aux fichiers")).clicked() {
+                cmds.push(DevCmd::CloseFile);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if flat_button(ui, "↗", fg).on_hover_text(t("Ouvrir dans l'éditeur externe")).clicked() {
+                    cmds.push(DevCmd::OpenFile(path.clone()));
+                }
+                if !readonly
+                    && ui
+                        .add_enabled(dirty, egui::Button::new(t("Enregistrer")).small())
+                        .on_hover_text(save_key)
+                        .clicked()
+                {
+                    cmds.push(DevCmd::SaveFile);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let mut name = egui::RichText::new(display_name(&path)).strong().color(fg);
+                    if dirty {
+                        name = egui::RichText::new(format!("● {}", display_name(&path))).strong().color(warn);
+                    }
+                    ui.add(egui::Label::new(name).truncate()).on_hover_text(tilde(&path));
+                });
+            });
+        });
+        if readonly {
+            ui.label(egui::RichText::new(t("Lecture seule (droits ou encodage non UTF-8)")).small().color(warn));
+        }
+        if disk_changed {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(t("Modifié ailleurs (par un agent ?)")).small().color(warn));
+                if ui.small_button(t("Recharger")).clicked() {
+                    cmds.push(DevCmd::ReloadFile);
+                }
+            });
+        }
+        if self.dev.pending_nav.is_some() {
+            egui::Frame::NONE.fill(warn.gamma_multiply(0.15)).corner_radius(6).inner_margin(6).show(ui, |ui| {
+                ui.label(egui::RichText::new(t("Modifications non enregistrées")).small().strong().color(fg));
+                ui.horizontal(|ui| {
+                    if ui.small_button(t("Enregistrer")).clicked() {
+                        cmds.push(DevCmd::ResolvePending(Some(true)));
+                    }
+                    if ui.small_button(t("Ne pas enregistrer")).clicked() {
+                        cmds.push(DevCmd::ResolvePending(Some(false)));
+                    }
+                    if ui.small_button(t("Annuler")).clicked() {
+                        cmds.push(DevCmd::ResolvePending(None));
+                    }
+                });
+            });
+        }
+        ui.add_space(2.0);
+
+        let size = self.config.editor_font_size.clamp(8.0, 40.0);
+        let font = egui::FontId::new(size, egui::FontFamily::Name(crate::fonts::EDITOR_FAMILY.into()));
+        let pal = highlight::Palette {
+            text: fg.gamma_multiply(0.92),
+            keyword: rgb(self.theme.ansi[5]),
+            string: rgb(self.theme.ansi[2]),
+            comment: fg.gamma_multiply(0.45),
+            number: rgb(self.theme.ansi[3]),
+            kind: rgb(self.theme.ansi[6]),
+            func: rgb(self.theme.ansi[4]),
+            punct: fg.gamma_multiply(0.65),
+        };
+        let wrap = self.config.editor_wrap;
+        let ligatures = self.config.editor_ligatures;
+        if ligatures {
+            let family = if self.config.editor_font_family.is_empty() { &self.config.font_family } else { &self.config.editor_font_family };
+            let catalog = self.font_catalog.as_ref();
+            self.ligatures.ensure_face("editor", || crate::fonts::regular_bytes(family, catalog));
+        }
+        let theme_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.theme_sig.hash(&mut h);
+            self.applied_font.hash(&mut h);
+            (size.to_bits(), wrap, ligatures).hash(&mut h);
+            h.finish()
+        };
+        let (indent_tabs, indent_width) = {
+            let f = self.dev.open_file.as_ref().map(|f| (f.use_tabs, f.indent_width)).unwrap_or((false, 4));
+            let tabs = match self.config.editor_indent {
+                crate::config::IndentStyle::Auto => f.0,
+                crate::config::IndentStyle::Spaces => false,
+                crate::config::IndentStyle::Tabs => true,
+            };
+            let width = if self.config.editor_tab_size > 0 { self.config.editor_tab_size.min(16) } else { f.1 };
+            (tabs, width)
+        };
+        let (line_numbers, current_line) = (self.config.editor_line_numbers, self.config.editor_current_line);
+        let ctx = ui.ctx().clone();
+        // Partagés entre la mise en page (layouter) et le dessin qui suit.
+        let lig = std::cell::RefCell::new(&mut self.ligatures);
+        let dev = &mut self.dev;
+        let Some(f) = dev.open_file.as_mut() else { return };
+        let hl_cache = &mut dev.hl_cache;
+        let overlays = std::cell::RefCell::new(&mut dev.lig_overlay);
+        let ext = f.ext.clone();
+        let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+            use std::hash::{Hash, Hasher};
+            let wrap_width = if wrap { wrap_width } else { f32::INFINITY };
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut h);
+            theme_key.hash(&mut h);
+            wrap_width.to_bits().hash(&mut h);
+            let key = h.finish();
+            let job = match hl_cache {
+                Some((k, job)) if *k == key => job.clone(),
+                _ => {
+                    let mut job = highlight::layout(text, &ext, font.clone(), &pal, wrap_width);
+                    let mut overlays = overlays.borrow_mut();
+                    overlays.clear();
+                    if ligatures {
+                        // Ligne par ligne : caractères masqués et glyphes à poser par-dessus.
+                        let mut hidden = Vec::new();
+                        let (mut byte0, mut char0) = (0usize, 0usize);
+                        for line in text.split('\n') {
+                            if crate::ligatures::has_candidates(line) {
+                                let shaped = lig.borrow_mut().shape("editor", line);
+                                let offsets: Vec<usize> = line.char_indices().map(|(b, _)| b).collect();
+                                // Pas de ligature dans l'italique (commentaires) : elle resterait droite.
+                                for ci in &shaped.hidden {
+                                    if let Some(b) = offsets.get(*ci).filter(|b| !highlight::italic_at(&job, byte0 + **b)) {
+                                        let len = line[*b..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                                        hidden.push((byte0 + b, byte0 + b + len));
+                                    }
+                                }
+                                for g in &shaped.glyphs {
+                                    let b = offsets.get(g.char_index).copied().unwrap_or(0);
+                                    if highlight::italic_at(&job, byte0 + b) {
+                                        continue;
+                                    }
+                                    overlays.push((char0 + g.char_index, *g, highlight::color_at(&job, byte0 + b)));
+                                }
+                            }
+                            byte0 += line.len() + 1;
+                            char0 += line.chars().count() + 1;
+                        }
+                        hidden.sort_unstable();
+                        job = highlight::hide(&job, &hidden);
+                    }
+                    *hl_cache = Some((key, job.clone()));
+                    job
+                }
+            };
+            ui.fonts(|fonts| fonts.layout_job(job))
+        };
+        let lines = f.text.matches('\n').count() + 1;
+        let digits = lines.to_string().len().max(2);
+        let gutter = if line_numbers { digits as f32 * size * 0.62 + 12.0 } else { 4.0 };
+        let tabs_before = f.text.matches('\t').count();
+        let mut save = false;
+        let mut focused = false;
+        let mut changed = false;
+        let scroll = if wrap { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() };
+        scroll.id_salt("dev_editor").auto_shrink([false, false]).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(gutter);
+                // Place réservée sous le texte pour le surlignage de la ligne courante.
+                let line_bg = ui.painter().add(Shape::Noop);
+                let w = ui.available_width().max(100.0);
+                let out = egui::TextEdit::multiline(&mut f.text)
+                    .id(editor_id())
+                    .font(font.clone())
+                    .code_editor()
+                    .lock_focus(true)
+                    .frame(false)
+                    .margin(egui::Margin::ZERO)
+                    .desired_width(w)
+                    .desired_rows(lines)
+                    .interactive(!f.readonly)
+                    .layouter(&mut layouter)
+                    .show(ui);
+                let r = &out.response;
+                focused = r.has_focus();
+                changed = r.changed();
+                let galley = &out.galley;
+                let origin = out.galley_pos;
+                let painter = ui.painter();
+                // Numéros de ligne (une ligne coupée par le retour à la ligne ne compte qu'une fois).
+                let cursor_row = out.cursor_range.map(|c| c.primary.rcursor.row);
+                // Ligne (au sens du fichier) de chaque rangée affichée.
+                let mut par_of_row = Vec::with_capacity(galley.rows.len());
+                let mut n = 1;
+                for row in &galley.rows {
+                    par_of_row.push(n);
+                    if row.ends_with_newline {
+                        n += 1;
+                    }
+                }
+                let cur_par = cursor_row.and_then(|r| par_of_row.get(r).copied());
+                if line_numbers {
+                    let clip = ui.clip_rect();
+                    for (ri, row) in galley.rows.iter().enumerate() {
+                        let p = par_of_row[ri];
+                        if ri > 0 && par_of_row[ri - 1] == p {
+                            continue; // suite d'une ligne coupée
+                        }
+                        // Seulement les lignes visibles (un gros fichier en a des milliers).
+                        let top = origin.y + row.rect.top();
+                        if top > clip.bottom() || origin.y + row.rect.bottom() < clip.top() {
+                            continue;
+                        }
+                        let color = if focused && cur_par == Some(p) { fg.gamma_multiply(0.85) } else { dim };
+                        let y = origin.y + row.rect.center().y;
+                        painter.text(Pos2::new(origin.x - 10.0, y), egui::Align2::RIGHT_CENTER, p.to_string(), egui::FontId::monospace(size * 0.92), color);
+                    }
+                }
+                if current_line && focused {
+                    if let Some(p) = cur_par {
+                        // Toutes les rangées de la ligne du curseur.
+                        let rows = galley.rows.iter().zip(&par_of_row).filter(|(_, q)| **q == p).map(|(r, _)| r.rect);
+                        if let Some(r) = rows.reduce(|a, b| a.union(b)) {
+                            let rect = Rect::from_min_max(Pos2::new(origin.x - gutter, origin.y + r.top()), Pos2::new(origin.x + w.max(galley.size().x), origin.y + r.bottom()));
+                            painter.set(line_bg, Shape::rect_filled(rect, 0.0, fg.gamma_multiply(0.05)));
+                        }
+                    }
+                }
+                // Ligatures par-dessus le texte.
+                let overlays = overlays.borrow();
+                let mut lig = lig.borrow_mut();
+                if ligatures && !overlays.is_empty() {
+                    let ppp = ctx.pixels_per_point();
+                    let unit = lig.units_to_px("editor", (size * ppp).round()) / ppp;
+                    let clip = ui.clip_rect();
+                    for (ci, g, color) in overlays.iter() {
+                        let cursor = galley.from_ccursor(egui::text::CCursor::new(*ci));
+                        let Some(row) = galley.rows.get(cursor.rcursor.row) else { continue };
+                        let Some(glyph) = row.glyphs.get(cursor.rcursor.column) else { continue };
+                        let pos = origin + glyph.pos.to_vec2() + Vec2::new(g.dx * unit, g.dy * unit);
+                        if pos.y < clip.top() - 40.0 || pos.y > clip.bottom() + 40.0 {
+                            continue;
+                        }
+                        if let Some(shape) = lig.glyph_shape(&ctx, "editor", g.glyph, size, pos, *color) {
+                            painter.add(shape);
+                        }
+                    }
+                }
+                if focused && ui.input(|i| i.key_pressed(Key::S) && i.modifiers.command) {
+                    save = true;
+                }
+                // Tab insère une tabulation : on la remplace par l'indentation voulue.
+                if changed && !indent_tabs && f.text.matches('\t').count() > tabs_before {
+                    if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), editor_id()) {
+                        if let Some(range) = state.cursor.char_range() {
+                            let idx = range.primary.index;
+                            let byte = f.text.char_indices().nth(idx.saturating_sub(1)).map(|(b, _)| b);
+                            if let Some(b) = byte.filter(|b| f.text[*b..].starts_with('\t')) {
+                                let unit = " ".repeat(indent_width.max(1));
+                                f.text.replace_range(b..b + 1, &unit);
+                                let new = egui::text::CCursor::new(idx - 1 + unit.chars().count());
+                                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(new)));
+                                state.store(ui.ctx(), editor_id());
+                            }
+                        }
+                    }
+                }
+            });
+        });
+        self.dev.editor_drawn = true;
+        if changed {
+            self.dev.last_edit = time;
+        }
+        // Enregistrement automatique (discret : pas de notification à chaque fois).
+        let mut auto = false;
+        let dirty = self.dev.open_file.as_ref().is_some_and(|f| f.dirty() && !f.readonly);
+        let window_focused = ui.ctx().input(|i| i.focused);
+        match self.config.editor_autosave {
+            crate::config::AutoSave::Off => {}
+            crate::config::AutoSave::FocusLost => {
+                if dirty && self.dev.editor_had_focus && (!focused || !window_focused) {
+                    auto = true;
+                }
+            }
+            crate::config::AutoSave::AfterDelay => {
+                let delay = self.config.editor_autosave_delay.clamp(1, 600) as f64;
+                if dirty {
+                    if time - self.dev.last_edit >= delay {
+                        auto = true;
+                    } else {
+                        ui.ctx().request_repaint_after(Duration::from_secs_f64(delay - (time - self.dev.last_edit) + 0.05));
+                    }
+                }
+            }
+        }
+        self.dev.editor_had_focus = focused && window_focused;
+        if save {
+            cmds.push(DevCmd::SaveFile);
+        } else if auto {
+            cmds.push(DevCmd::AutoSave);
+        }
+    }
+
+    fn render_changes(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<DevCmd>) {
+        let fg = rgb(self.theme.foreground);
+        let dim = fg.gamma_multiply(0.55);
+        let green = rgb(self.theme.ansi[2]);
+        let red = rgb(self.theme.ansi[1]);
+        let yellow = rgb(self.theme.ansi[3]);
+        let Some(st) = self.dev.git.clone() else {
+            ui.label(egui::RichText::new(t("Lecture de git…")).small().color(dim));
+            return;
+        };
+        if let Some(e) = &st.error {
+            ui.add(egui::Label::new(egui::RichText::new(e).small().color(dim)).wrap());
+            return;
+        }
+        // Zone de commit en bas (réservée d'abord).
+        let commit_h = 96.0;
+        let avail = ui.available_height();
+        let (tot_a, tot_r) = st.changes.iter().fold((0, 0), |(a, r), c| (a + c.added, r + c.removed));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(crate::i18n::tf("{} fichier(s)", &[&st.changes.len()])).small().color(dim));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(format!("-{tot_r}")).small().color(red));
+                ui.label(egui::RichText::new(format!("+{tot_a}")).small().color(green));
+            });
+        });
+        if st.changes.is_empty() {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(t("✔ Rien à commiter, l'arbre de travail est propre")).small().color(dim));
+            return;
+        }
+        let has_diff = self.dev.diff.is_some();
+        let split_span = (avail - commit_h - 40.0).max(120.0);
+        let list_h = if has_diff { (split_span * self.config.dev_changes_split.clamp(0.1, 0.9)).max(44.0) } else { (avail - commit_h - 24.0).max(60.0) };
+        egui::ScrollArea::vertical().id_salt("dev_changes").max_height(list_h).min_scrolled_height(if has_diff { list_h } else { 0.0 }).auto_shrink([false, !has_diff]).show(ui, |ui| {
+            for c in &st.changes {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+                let painter = ui.painter();
+                let sel = self.dev.selected_change.as_deref() == Some(c.path.as_str());
+                if sel {
+                    painter.rect_filled(rect, 4.0, fg.gamma_multiply(0.10));
+                } else if resp.hovered() {
+                    painter.rect_filled(rect, 4.0, fg.gamma_multiply(0.05));
+                }
+                let code_color = match c.code {
+                    '?' | 'A' => green,
+                    'D' | 'U' => red,
+                    _ => yellow,
+                };
+                let code = if c.code == '?' { 'U' } else { c.code };
+                let code = if c.code == 'U' { '!' } else { code };
+                painter.text(Pos2::new(rect.left() + 10.0, rect.center().y), egui::Align2::CENTER_CENTER, code.to_string(), egui::FontId::monospace(12.0), code_color);
+                let stats = match (c.added, c.removed) {
+                    (0, 0) => String::new(),
+                    (a, 0) => format!("+{a}"),
+                    (0, r) => format!("-{r}"),
+                    (a, r) => format!("+{a} -{r}"),
+                };
+                let stats_w = 8.0 * stats.len() as f32;
+                let (dir, file) = match c.path.rsplit_once('/') {
+                    Some((d, f)) => (format!("{d}/"), f.to_string()),
+                    None => (String::new(), c.path.clone()),
+                };
+                let mut job = egui::text::LayoutJob::default();
+                job.append(&dir, 0.0, egui::TextFormat::simple(egui::FontId::proportional(12.5), dim));
+                job.append(&file, 0.0, egui::TextFormat::simple(egui::FontId::proportional(12.5), fg));
+                let galley = painter.layout_job(job);
+                let clip = Rect::from_min_max(rect.min, Pos2::new(rect.right() - stats_w - 10.0, rect.max.y));
+                painter.with_clip_rect(clip).galley(Pos2::new(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+                painter.text(Pos2::new(rect.right() - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, stats, egui::FontId::monospace(11.0), dim);
+                let tip = if c.staged { t("Indexé (git add)") } else { t("Non indexé") };
+                let resp = resp.on_hover_text(format!("{} — {tip}", c.path));
+                if resp.clicked() {
+                    cmds.push(DevCmd::SelectChange(c.path.clone()));
+                }
+                resp.context_menu(|ui| {
+                    let abs = st.root.join(&c.path);
+                    if c.code != 'D' && ui.button(t("Ouvrir ici (modifier)")).clicked() {
+                        cmds.push(DevCmd::ViewFile(abs.clone()));
+                        ui.close_menu();
+                    }
+                    if c.code != 'D' && ui.button(t("Ouvrir dans l'éditeur externe")).clicked() {
+                        cmds.push(DevCmd::OpenFile(abs.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button(t("Insérer le chemin dans le terminal")).clicked() {
+                        cmds.push(DevCmd::InsertPath(abs.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button(t("Copier le chemin")).clicked() {
+                        cmds.push(DevCmd::CopyPath(abs));
+                        ui.close_menu();
+                    }
+                });
+            }
+        });
+        if has_diff {
+            let dy = split_handle(ui, fg);
+            if dy != 0.0 {
+                self.config.dev_changes_split = (self.config.dev_changes_split + dy / split_span).clamp(0.1, 0.9);
+                self.config_dirty = true;
+            }
+        }
+        if let Some((path, lines)) = &self.dev.diff {
+            ui.add(egui::Label::new(egui::RichText::new(path).small().monospace().color(dim)).truncate());
+            let diff_h = (ui.available_height() - commit_h).max(40.0);
+            let row_h = 17.0;
+            let add_bg = green.gamma_multiply(0.14);
+            let del_bg = red.gamma_multiply(0.14);
+            egui::ScrollArea::both().id_salt("dev_diff").max_height(diff_h).auto_shrink([false, false]).show_rows(ui, row_h, lines.len(), |ui, range| {
+                for l in &lines[range] {
+                    let (num, text, color, bg) = match l {
+                        DiffLine::Hunk(h) => (None, h.as_str(), rgb(self.theme.ansi[6]), Color32::TRANSPARENT),
+                        DiffLine::Add(n, s) => (*n, s.as_str(), fg, add_bg),
+                        DiffLine::Del(n, s) => (*n, s.as_str(), fg.gamma_multiply(0.8), del_bg),
+                        DiffLine::Ctx(n, s) => (*n, s.as_str(), fg.gamma_multiply(0.75), Color32::TRANSPARENT),
+                    };
+                    let font = egui::FontId::monospace(12.0);
+                    let galley = ui.painter().layout_no_wrap(text.replace('\t', "    "), font.clone(), color);
+                    let w = (galley.size().x + 52.0).max(ui.available_width());
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
+                    let painter = ui.painter();
+                    if bg != Color32::TRANSPARENT {
+                        painter.rect_filled(rect, 0.0, bg);
+                    }
+                    if let Some(n) = num {
+                        painter.text(Pos2::new(rect.left() + 38.0, rect.center().y), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::monospace(10.5), dim);
+                    }
+                    let sign = match l {
+                        DiffLine::Add(..) => "+",
+                        DiffLine::Del(..) => "-",
+                        _ => "",
+                    };
+                    painter.text(Pos2::new(rect.left() + 41.0, rect.center().y), egui::Align2::LEFT_CENTER, sign, font, color);
+                    painter.galley(Pos2::new(rect.left() + 50.0, rect.center().y - galley.size().y / 2.0), galley, color);
+                }
+            });
+        } else {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(t("Cliquez sur un fichier pour voir ses modifications.")).small().color(dim));
+        }
+        // Commit.
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            let staged = st.changes.iter().filter(|c| c.staged).count();
+            let what = if staged > 0 {
+                crate::i18n::tf("Commit des {} fichier(s) indexé(s)", &[&staged])
+            } else {
+                crate::i18n::tf("Commit de tous les changements ({})", &[&st.changes.len()])
+            };
+            let secrets: Vec<&str> = if staged == 0 { st.changes.iter().filter(|c| c.code == '?' && looks_secret(&c.path)).map(|c| c.path.as_str()).collect() } else { Vec::new() };
+            if !secrets.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("⚠ Non inclus (fichiers sensibles) : {}", &[&secrets.join(", ")])).small().color(yellow)).wrap());
+            }
+            ui.horizontal(|ui| {
+                let busy = self.dev.commit_rx.is_some();
+                let enabled = !busy && !self.dev.commit_msg.trim().is_empty();
+                let label = if busy { t("Commit…") } else { t("Commit") };
+                if ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(&what).on_disabled_hover_text(t("Écrivez d'abord un message de commit")).clicked() {
+                    cmds.push(DevCmd::Commit);
+                }
+                ui.label(egui::RichText::new(&what).small().color(dim));
+            });
+            let r = ui.add(
+                egui::TextEdit::multiline(&mut self.dev.commit_msg)
+                    .id(Id::new("dev_commit_msg"))
+                    .hint_text(t("Message de commit (Ctrl+Entrée pour valider)"))
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            );
+            if r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && (i.modifiers.ctrl || i.modifiers.command)) {
+                self.dev.commit_msg = self.dev.commit_msg.trim_end().to_string();
+                cmds.push(DevCmd::Commit);
+            }
+        });
+    }
+
+    fn render_space_picker(&mut self, ctx: &egui::Context, cmds: &mut Vec<DevCmd>) {
+        let Some(picker) = &mut self.dev.picker else { return };
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new(t("Ajouter un Space"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(460.0)
+            .default_height(420.0)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(t("Choisissez le dossier d'un projet. Il restera dans la liste des Spaces.")).small());
+                ui.horizontal(|ui| {
+                    if ui.button(t("⬆ Dossier parent")).clicked() {
+                        if let Some(p) = picker.dir.parent() {
+                            picker.dir = p.to_path_buf();
+                            picker.path_text = picker.dir.display().to_string();
+                        }
+                    }
+                    if ui.button("🏠").on_hover_text(t("Dossier personnel")).clicked() {
+                        if let Some(h) = dirs::home_dir() {
+                            picker.dir = h;
+                            picker.path_text = picker.dir.display().to_string();
+                        }
+                    }
+                    let r = ui.add(egui::TextEdit::singleline(&mut picker.path_text).desired_width(f32::INFINITY));
+                    if r.changed() {
+                        let p = PathBuf::from(picker.path_text.trim());
+                        if p.is_dir() {
+                            picker.dir = p;
+                        }
+                    }
+                });
+                ui.separator();
+                let mut subdirs: Vec<PathBuf> = std::fs::read_dir(&picker.dir)
+                    .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !display_name(p).starts_with('.')).collect())
+                    .unwrap_or_default();
+                subdirs.sort_by_key(|p| display_name(p).to_lowercase());
+                let list_h = (ui.available_height() - 40.0).max(80.0);
+                egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
+                    for d in subdirs {
+                        let git = if d.join(".git").exists() { "   (git)" } else { "" };
+                        let r = ui.selectable_label(false, format!("▸ {}{git}", display_name(&d)));
+                        if r.double_clicked() {
+                            cmds.push(DevCmd::PinSpace(d.clone()));
+                            close = true;
+                        } else if r.clicked() {
+                            picker.path_text = d.display().to_string();
+                            picker.dir = d;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(egui::RichText::new(crate::i18n::tf("Ajouter « {} »", &[&display_name(&picker.dir)])).strong()).clicked() {
+                        cmds.push(DevCmd::PinSpace(picker.dir.clone()));
+                        close = true;
+                    }
+                    if ui.button(t("Annuler")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if !open || close {
+            self.dev.picker = None;
+        }
+    }
+
+    /// Bandeau au-dessus du terminal : programme, dossier et branche.
+    pub(super) fn render_dev_header(&mut self, ctx: &egui::Context, time: f64) {
+        if !self.config.dev_mode || self.quake {
+            return;
+        }
+        let Some(id) = self.focused_id() else { return };
+        let fg = rgb(self.theme.foreground);
+        let dim = fg.gamma_multiply(0.55);
+        let title = self.dev_pane_label(id);
+        let cwd = self.panes.get(&id).and_then(|p| p.cwd());
+        let branch = self.active_space().and_then(|s| self.dev.branch(&s, time));
+        let info = cwd.as_deref().map(tilde).unwrap_or_default();
+        egui::TopBottomPanel::top("dev_header").frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 4))).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(truncate(&title, 40)).small().strong().color(fg));
+                ui.add(egui::Label::new(egui::RichText::new(info).small().color(dim)).truncate());
+                if let Some(b) = branch {
+                    branch_label(ui, &b, dim);
+                }
+            });
+        });
+    }
+
+    /// Menu « + » de la barre d'onglets en mode développeur.
+    pub(super) fn dev_plus_menu(&mut self, ui: &mut egui::Ui) {
+        let mut cmds = Vec::new();
+        let dir = self.dev_new_tab_dir();
+        let agents: Vec<AgentDef> = self.dev.agents.iter().filter(|a| !self.config.dev_agents_hidden.contains(&a.bin)).cloned().collect();
+        let shortcut = self.bindings.first_shortcut(Action::NewTab);
+        if ui.button(format!(">_  {}    {shortcut}", t("Terminal"))).clicked() {
+            if let Some(d) = dir.clone() {
+                cmds.push(DevCmd::NewTerminal(d));
+            } else {
+                self.new_tab();
+            }
+            ui.close_menu();
+        }
+        if !agents.is_empty() || self.dev.agents_rx.is_some() {
+            ui.separator();
+        }
+        agent_menu(ui, &agents, dir.as_ref(), &mut cmds);
+        self.dev_apply(cmds);
+    }
+}
+
+fn agent_menu(ui: &mut egui::Ui, agents: &[AgentDef], dir: Option<&PathBuf>, cmds: &mut Vec<DevCmd>) {
+    if agents.is_empty() {
+        ui.label(egui::RichText::new(t("Aucun agent d'IA détecté")).small().weak());
+    }
+    for a in agents {
+        let r = ui.button(format!("✦  {}", a.name)).on_hover_text(crate::i18n::tf("Lance « {} » dans un nouvel onglet · clic droit : masquer", &[&a.command]));
+        if r.clicked() {
+            if let Some(d) = dir {
+                cmds.push(DevCmd::LaunchAgent(d.clone(), a.clone()));
+            }
+            ui.close_menu();
+        }
+        r.context_menu(|ui| {
+            if ui.button(t("Masquer de cette liste")).clicked() {
+                cmds.push(DevCmd::HideAgent(a.bin.clone()));
+                ui.close_menu();
+            }
+        });
+    }
+    ui.separator();
+    if ui.button(t("Ajouter un agent…")).on_hover_text(t("Paramètres → Fenêtre → Mode développeur")).clicked() {
+        cmds.push(DevCmd::Settings);
+        ui.close_menu();
+    }
+}
+
+/// Petite icône de dossier / fichier (les émojis ne sont pas dans toutes les polices).
+fn paint_fs_icon(painter: &egui::Painter, c: Pos2, is_dir: bool, color: Color32) {
+    let stroke = Stroke::new(1.1, color);
+    if is_dir {
+        let body = Rect::from_center_size(c + Vec2::new(0.0, 1.0), Vec2::new(13.0, 9.0));
+        let tab = Rect::from_min_size(body.left_top() - Vec2::new(0.0, 2.0), Vec2::new(5.5, 2.5));
+        painter.rect_filled(tab, 1.0, color);
+        painter.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Inside);
+    } else {
+        let r = Rect::from_center_size(c, Vec2::new(9.0, 12.0));
+        let fold = 3.0;
+        let pts = vec![
+            r.left_top(),
+            Pos2::new(r.right() - fold, r.top()),
+            Pos2::new(r.right(), r.top() + fold),
+            r.right_bottom(),
+            r.left_bottom(),
+            r.left_top(),
+        ];
+        painter.add(egui::Shape::line(pts, stroke));
+        painter.line_segment([Pos2::new(r.right() - fold, r.top()), Pos2::new(r.right() - fold, r.top() + fold)], stroke);
+        painter.line_segment([Pos2::new(r.right() - fold, r.top() + fold), Pos2::new(r.right(), r.top() + fold)], stroke);
+    }
+}
+
+/// Icône de branche git suivie du nom de la branche.
+fn branch_label(ui: &mut egui::Ui, branch: &str, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 12.0), Sense::hover());
+    let p = ui.painter();
+    let stroke = Stroke::new(1.1, color);
+    let (x0, x1) = (rect.left() + 2.5, rect.right() - 1.5);
+    let (top, bot) = (rect.top() + 2.0, rect.bottom() - 2.0);
+    p.line_segment([Pos2::new(x0, top), Pos2::new(x0, bot)], stroke);
+    p.circle_stroke(Pos2::new(x0, bot), 1.6, stroke);
+    p.circle_stroke(Pos2::new(x0, top), 1.6, stroke);
+    p.circle_stroke(Pos2::new(x1, top + 2.0), 1.6, stroke);
+    p.line_segment([Pos2::new(x1, top + 3.6), Pos2::new(x0 + 0.8, bot - 2.5)], stroke);
+    ui.label(egui::RichText::new(branch).small().color(color));
+}
+
+/// Icônes des boutons de la barre du haut.
+#[derive(Clone, Copy)]
+pub(super) enum TopIcon {
+    Sidebar,
+    Files,
+    Changes,
+}
+
+/// Bouton bascule de la barre d'onglets (colonnes du mode développeur).
+pub(super) fn top_toggle(ui: &mut egui::Ui, icon: TopIcon, label: &str, active: bool, fg: Color32) -> egui::Response {
+    let font = egui::FontId::proportional(13.0);
+    let color = if active { fg } else { fg.gamma_multiply(0.65) };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let icon_w = 16.0;
+    let gap = if label.is_empty() { 0.0 } else { 6.0 };
+    let size = Vec2::new(8.0 + icon_w + gap + galley.size().x + 8.0, 24.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let p = ui.painter();
+    if active {
+        p.rect_filled(rect, 6.0, fg.gamma_multiply(0.12));
+    } else if resp.hovered() {
+        p.rect_filled(rect, 6.0, fg.gamma_multiply(0.06));
+    }
+    let c = Pos2::new(rect.left() + 8.0 + icon_w / 2.0, rect.center().y);
+    let stroke = Stroke::new(1.2, color);
+    match icon {
+        TopIcon::Sidebar => {
+            let r = Rect::from_center_size(c, Vec2::new(14.0, 11.0));
+            p.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Inside);
+            let bar = Rect::from_min_max(r.min, Pos2::new(r.left() + 5.0, r.bottom()));
+            if active {
+                p.rect_filled(bar, 2.0, color.gamma_multiply(0.6));
+            }
+            p.line_segment([Pos2::new(bar.right(), r.top()), Pos2::new(bar.right(), r.bottom())], stroke);
+        }
+        TopIcon::Files => paint_fs_icon(p, c, false, color),
+        TopIcon::Changes => {
+            let (x0, x1) = (c.x - 3.0, c.x + 3.5);
+            let (top, bot) = (c.y - 5.0, c.y + 5.0);
+            p.line_segment([Pos2::new(x0, top + 1.6), Pos2::new(x0, bot - 1.6)], stroke);
+            p.circle_stroke(Pos2::new(x0, bot), 1.6, stroke);
+            p.circle_stroke(Pos2::new(x0, top), 1.6, stroke);
+            p.circle_stroke(Pos2::new(x1, top + 2.0), 1.6, stroke);
+            p.line_segment([Pos2::new(x1, top + 3.6), Pos2::new(x0 + 0.8, bot - 2.5)], stroke);
+        }
+    }
+    if !label.is_empty() {
+        p.galley(Pos2::new(c.x + icon_w / 2.0 + gap, rect.center().y - galley.size().y / 2.0), galley, color);
+    }
+    resp
+}
+
+/// Séparation horizontale que l'on peut tirer à la souris. Renvoie le déplacement vertical.
+fn split_handle(ui: &mut egui::Ui, fg: Color32) -> f32 {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::drag());
+    let active = resp.hovered() || resp.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    let y = rect.center().y;
+    let color = if active { fg.gamma_multiply(0.45) } else { fg.gamma_multiply(0.12) };
+    ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(if active { 2.0 } else { 1.0 }, color));
+    let resp = resp.on_hover_text(t("Glisser pour redimensionner"));
+    if resp.dragged() {
+        resp.drag_delta().y
+    } else {
+        0.0
+    }
+}
+
+fn flat_button(ui: &mut egui::Ui, text: &str, fg: Color32) -> egui::Response {
+    ui.add(egui::Button::new(egui::RichText::new(text).color(fg)).fill(Color32::TRANSPARENT).stroke(Stroke::NONE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn program_names() {
+        assert_eq!(program_of("codex").as_deref(), Some("codex"));
+        assert_eq!(program_of("/usr/bin/claude --resume").as_deref(), Some("claude"));
+        assert_eq!(program_of("npx @openai/codex@latest").as_deref(), Some("codex"));
+        assert_eq!(program_of("FOO=1 gemini").as_deref(), Some("gemini"));
+        assert_eq!(program_of("C:\\bin\\opencode.exe").as_deref(), Some("opencode"));
+        assert_eq!(program_of("node /x/cli.js").as_deref(), Some("cli.js"));
+    }
+
+    #[test]
+    fn extra_agents() {
+        let a = parse_extra_agents("# commentaire\nMon agent = mybot --fast\nllm\n");
+        assert_eq!(a.len(), 2);
+        assert_eq!((a[0].name.as_str(), a[0].command.as_str(), a[0].bin.as_str()), ("Mon agent", "mybot --fast", "mybot"));
+        assert_eq!(a[1].bin, "llm");
+    }
+
+    #[test]
+    fn status_parse() {
+        let out = b" M src/a.rs\0?? new.txt\0A  added.rs\0R  new.rs\0old.rs\0MM both.rs\0";
+        let c = parse_status(out);
+        assert_eq!(c.len(), 5);
+        assert_eq!((c[0].code, c[0].staged), ('M', false));
+        assert_eq!(c[1].code, '?');
+        assert_eq!((c[2].code, c[2].staged), ('A', true));
+        assert_eq!((c[3].path.as_str(), c[3].code), ("new.rs", 'R'));
+        assert_eq!((c[4].code, c[4].staged), ('M', true));
+    }
+
+    #[test]
+    fn diff_parse() {
+        let d = parse_diff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,2 +3,3 @@ fn\n ctx\n-old\n+new\n+more\n");
+        assert!(matches!(d[0], DiffLine::Hunk(_)));
+        assert!(matches!(d[1], DiffLine::Ctx(Some(3), _)));
+        assert!(matches!(d[2], DiffLine::Del(Some(4), _)));
+        assert!(matches!(d[3], DiffLine::Add(Some(4), _)));
+        assert!(matches!(d[4], DiffLine::Add(Some(5), _)));
+    }
+
+    #[test]
+    fn git_status_diff_commit() {
+        let dir = std::env::temp_dir().join(format!("novaterm-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| git_cmd(&dir).args(args).output();
+        if git(&["init", "-q"]).is_err() {
+            return; // git absent
+        }
+        let _ = git(&["config", "user.email", "test@example.invalid"]);
+        let _ = git(&["config", "user.name", "Test"]);
+        std::fs::write(dir.join("a.txt"), "un\ndeux\n").unwrap();
+        let _ = git(&["add", "."]);
+        let _ = git(&["commit", "-qm", "init"]);
+        std::fs::write(dir.join("a.txt"), "un\ntrois\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "x\n").unwrap();
+        std::fs::write(dir.join(".env"), "SECRET=1\n").unwrap();
+        let st = spawn_git_status(dir.clone()).recv().unwrap();
+        assert!(st.error.is_none(), "{:?}", st.error);
+        assert_eq!(st.changes.len(), 3);
+        let a = st.changes.iter().find(|c| c.path == "a.txt").unwrap();
+        assert_eq!((a.code, a.added, a.removed), ('M', 1, 1));
+        let (_, lines) = spawn_git_diff(dir.clone(), a.clone()).recv().unwrap();
+        assert!(lines.iter().any(|l| matches!(l, DiffLine::Add(_, s) if s == "trois")));
+        let res = spawn_commit(dir.clone(), "deuxième".into(), true).recv().unwrap();
+        assert!(res.as_ref().is_ok_and(|s| s.contains(".env")), "{res:?}");
+        // Le .env n'a pas été commité : il reste seul dans les changements.
+        let left = spawn_git_status(dir.clone()).recv().unwrap().changes;
+        assert_eq!(left.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), vec![".env"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn quoting_and_secrets() {
+        assert_eq!(shell_quote("src/a.rs", false).as_deref(), Some("src/a.rs"));
+        assert!(shell_quote("a\nrm -rf ~", false).is_none());
+        assert!(shell_quote("a\rb", false).is_none());
+        if !cfg!(windows) {
+            assert_eq!(shell_quote("it's $(x)", false).as_deref(), Some("'it'\\''s $(x)'"));
+        }
+        assert!(looks_secret(".env") && looks_secret("app/.env.local") && looks_secret("certs/server.key") && looks_secret("id_rsa"));
+        assert!(!looks_secret(".env.example") && !looks_secret("src/main.rs") && !looks_secret("keys.rs"));
+    }
+
+    #[test]
+    fn spaces() {
+        let dir = std::env::temp_dir().join(format!("novaterm-dev-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(dir.join("repo/src/deep")).unwrap();
+        std::fs::create_dir_all(dir.join("plain/sub")).unwrap();
+        std::fs::write(dir.join("repo/.git/HEAD"), "ref: refs/heads/dev\n").unwrap();
+        assert_eq!(space_of(&dir.join("repo/src/deep")), dir.join("repo"));
+        assert_eq!(space_of(&dir.join("plain/sub")), dir.join("plain/sub"));
+        assert_eq!(git_branch(&dir.join("repo")).as_deref(), Some("dev"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

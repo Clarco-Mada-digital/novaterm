@@ -89,6 +89,10 @@ enum PaletteItem {
     Snippet(usize),
     Profile(usize),
     Theme(String),
+    /// Mode développeur : fichier du projet, Space, commande à lancer.
+    File(PathBuf),
+    Space(PathBuf),
+    Run(String),
 }
 
 struct Toast {
@@ -125,6 +129,8 @@ struct Suggest {
 
 #[path = "ai_panel.rs"]
 mod ai_panel;
+#[path = "dev.rs"]
+mod dev;
 use ai_panel::{ai_input_id, AiPanel};
 
 /// Action déclenchée depuis la barre d'un bloc de commande.
@@ -379,6 +385,10 @@ pub struct NovaApp {
     explain_open: bool,
     /// Fenêtre de l'assistant IA.
     ai: Option<AiPanel>,
+    /// Mode développeur (colonnes Spaces / Fichiers / Changements).
+    dev: dev::DevState,
+    /// Ligatures (terminal et éditeur).
+    ligatures: crate::ligatures::Ligatures,
     // --- Mises à jour ---
     update_rx: Option<Receiver<Result<Option<crate::update::UpdateInfo>, String>>>,
     update_info: Option<crate::update::UpdateInfo>,
@@ -439,6 +449,11 @@ impl Demo {
         }
         Some(Demo { steps, resume_at: 1.5, pending_shot: None })
     }
+}
+
+/// Polices appliquées (terminal + éditeur) : un changement de l'une ou l'autre les réinstalle.
+fn font_sig(config: &Config) -> String {
+    format!("{}\u{1}{}", config.font_family, config.editor_font_family)
 }
 
 fn theme_sig(config: &Config) -> String {
@@ -581,7 +596,8 @@ impl NovaApp {
         let tips_chan = std::sync::mpsc::channel();
         let font_catalog = (!config.font_family.is_empty()).then(fonts::discover);
         let mut font_error = None;
-        if let Err(e) = fonts::install(&ctx, &config.font_family, font_catalog.as_ref()) {
+        let font_catalog = font_catalog.or_else(|| (!config.editor_font_family.is_empty()).then(fonts::discover));
+        if let Err(e) = fonts::install(&ctx, &config.font_family, &config.editor_font_family, font_catalog.as_ref()) {
             // Police introuvable ou invalide : on revient à la police intégrée.
             font_error = Some(crate::i18n::tf("{} : police intégrée utilisée.", &[&e]));
             config.font_family.clear();
@@ -614,7 +630,7 @@ impl NovaApp {
             font_cache: FontCache::new(),
             metrics,
             font_catalog,
-            applied_font: config.font_family.clone(),
+            applied_font: font_sig(&config),
             font_reload: 0,
             term_opts_sig: (config.scrollback, config.word_separators.clone()),
             bg_texture: None,
@@ -678,6 +694,8 @@ impl NovaApp {
             explanation: None,
             explain_open: false,
             ai: None,
+            dev: dev::DevState::new(),
+            ligatures: Default::default(),
             update_rx: None,
             update_info: None,
             update_manual: false,
@@ -1856,6 +1874,24 @@ impl NovaApp {
             }
             ToggleStatusBar => {
                 self.config.show_status_bar = !self.config.show_status_bar;
+                self.config_dirty = true;
+            }
+            ToggleDevMode => {
+                self.config.dev_mode = !self.config.dev_mode;
+                self.config_dirty = true;
+                self.toast(if self.config.dev_mode { t("Mode développeur") } else { t("Mode normal") });
+            }
+            ToggleDevLeft | ToggleDevRight => {
+                if !self.config.dev_mode {
+                    self.config.dev_mode = true;
+                    self.config.dev_left = true;
+                    self.config.dev_right = true;
+                }
+                if action == ToggleDevLeft {
+                    self.config.dev_left = !self.config.dev_left;
+                } else {
+                    self.config.dev_right = !self.config.dev_right;
+                }
                 self.config_dirty = true;
             }
             NextTheme => self.next_theme(),
@@ -3137,6 +3173,9 @@ impl NovaApp {
 
     fn open_palette(&mut self, mode: PaletteMode) {
         self.history_popup = None;
+        if mode == PaletteMode::All {
+            self.dev_index_files();
+        }
         self.palette = Some(Palette { query: String::new(), selected: 0, focus: true, mode });
     }
 
@@ -3159,6 +3198,10 @@ impl NovaApp {
                     out.push((PaletteItem::Profile(i), label, crate::i18n::tf("{} onglet(s)", &[&p.tabs.len()])));
                 }
             }
+        }
+        let dev = self.config.dev_mode && !self.quake && mode == PaletteMode::All;
+        if dev && !query.trim().is_empty() {
+            out.extend(self.dev_palette_items(query));
         }
         if mode == PaletteMode::All {
             for a in ALL_ACTIONS.iter().copied().filter(|a| !a.only_when_searching()) {
@@ -3189,6 +3232,13 @@ impl NovaApp {
                 self.config.theme_name = name;
                 self.config.custom_theme = None;
                 self.config_dirty = true;
+            }
+            PaletteItem::File(p) => self.dev_open_path(p),
+            PaletteItem::Space(p) => self.dev_activate_space(p),
+            PaletteItem::Run(cmd) => {
+                if let Some(id) = self.focused_id() {
+                    self.insert_command(id, &cmd, true);
+                }
             }
         }
     }
@@ -3265,13 +3315,20 @@ impl NovaApp {
         let mut minimize = false;
         let mut toggle_max = false;
         let mut close = false;
+        let mut dev_left = false;
+        let mut dev_right: Option<bool> = None;
         egui::TopBottomPanel::top("title_bar")
             .frame(egui::Frame::NONE.fill(surface).corner_radius(cr).inner_margin(margin))
             .show(ctx, |ui| {
+                let dev = self.config.dev_mode;
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(">_").monospace().strong().size(15.0).color(accent));
                     ui.add_space(4.0);
-                    let title_w = (ui.available_width() - 114.0).max(20.0);
+                    if dev && self.dev_left_toggle(ui, fg) {
+                        dev_left = true;
+                    }
+                    let reserve = if dev { 114.0 + 260.0 } else { 114.0 };
+                    let title_w = (ui.available_width() - reserve).max(20.0);
                     ui.allocate_ui_with_layout(
                         Vec2::new(title_w, 24.0),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -3306,10 +3363,15 @@ impl NovaApp {
                         if window_button(ui, WinIcon::Minimize, t("Réduire"), fg, surface, false) {
                             minimize = true;
                         }
+                        if dev {
+                            ui.add_space(8.0);
+                            dev_right = self.dev_right_toggles(ui, fg, false);
+                        }
                     });
                 });
                 let bar = ui.min_rect() + margin;
-                let drag_rect = Rect::from_min_max(bar.min, Pos2::new(bar.max.x - 124.0, bar.max.y));
+                let (left_cut, right_cut) = if dev { (70.0, 124.0 + 250.0) } else { (0.0, 124.0) };
+                let drag_rect = Rect::from_min_max(Pos2::new(bar.min.x + left_cut, bar.min.y), Pos2::new(bar.max.x - right_cut, bar.max.y));
                 let resp = ui.interact(drag_rect, Id::new("title_drag"), Sense::click_and_drag());
                 if resp.drag_started_by(egui::PointerButton::Primary) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -3318,6 +3380,12 @@ impl NovaApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                 }
             });
+        if dev_left {
+            self.run_action(Action::ToggleDevLeft);
+        }
+        if let Some(changes) = dev_right {
+            self.dev_right_click(changes);
+        }
         if minimize {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
@@ -3402,16 +3470,17 @@ impl NovaApp {
             let level = if self.config.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
             self.ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
         }
-        if self.config.font_family != self.applied_font {
-            self.applied_font = self.config.font_family.clone();
-            if self.font_catalog.is_none() && !self.config.font_family.is_empty() {
+        if font_sig(&self.config) != self.applied_font {
+            self.applied_font = font_sig(&self.config);
+            if self.font_catalog.is_none() && !(self.config.font_family.is_empty() && self.config.editor_font_family.is_empty()) {
                 self.font_catalog = Some(fonts::discover());
             }
             // Garde-fou : si cette police fait planter le rendu, le prochain lancement
             // reviendra automatiquement à la police intégrée.
             guard::arm(&format!("font:{}", self.config.font_family));
             self.guard_frames = Some(self.frames + 30);
-            match fonts::install(&self.ctx, &self.config.font_family, self.font_catalog.as_ref()) {
+            self.ligatures.clear();
+            match fonts::install(&self.ctx, &self.config.font_family, &self.config.editor_font_family, self.font_catalog.as_ref()) {
                 Ok(()) => {
                     let name = if self.config.font_family.is_empty() { fonts::BUILTIN } else { &self.config.font_family };
                     self.toast(crate::i18n::tf("Police : {}", &[&name]));
@@ -3459,8 +3528,18 @@ impl NovaApp {
 
     fn tab_title(&self, index: usize) -> String {
         let tab = &self.tabs[index];
-        let title = tab.title.clone().unwrap_or_else(|| self.pane_title(tab.focused));
+        let title = tab.title.clone().unwrap_or_else(|| {
+            if self.config.dev_mode && !self.quake {
+                self.dev_pane_label(tab.focused)
+            } else {
+                self.pane_title(tab.focused)
+            }
+        });
         truncate(&title, 24)
+    }
+
+    fn title_bar_visible(&self) -> bool {
+        self.config.custom_decorations && !self.fullscreen && !self.quake
     }
 
     fn tab_bar_visible(&self) -> bool {
@@ -3479,6 +3558,7 @@ impl NovaApp {
         let mut close: Option<usize> = None;
         let mut rename: Option<usize> = None;
         let mut actions: Vec<Action> = Vec::new();
+        let mut dev_right_click: Option<bool> = None;
         let new_tab_tip = crate::i18n::tf("Nouvel onglet ({})", &[&self.bindings.first_shortcut(Action::NewTab)]);
         let palette_tip = crate::i18n::tf("Palette de commandes ({})", &[&self.bindings.first_shortcut(Action::CommandPalette)]);
         let settings_tip = crate::i18n::tf("Paramètres ({})", &[&self.bindings.first_shortcut(Action::Settings)]);
@@ -3487,8 +3567,16 @@ impl NovaApp {
             .frame(egui::Frame::NONE.fill(surface).inner_margin(egui::Margin::symmetric(8, 5)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    // Boutons des colonnes : dans la barre de titre si elle est là (toute la largeur).
+                    let dev_bar = self.config.dev_mode && !self.quake && !self.title_bar_visible();
+                    if dev_bar && self.dev_left_toggle(ui, fg) {
+                        actions.push(Action::ToggleDevLeft);
+                    }
                     let count = self.tabs.len();
                     for i in 0..count {
+                        if !self.dev_tab_visible(i) {
+                            continue;
+                        }
                         let active = i == self.active;
                         let panes = self.tabs[i].tree.leaves().len();
                         let mut text = format!("{}  {}", i + 1, self.tab_title(i));
@@ -3561,7 +3649,11 @@ impl NovaApp {
                         }
                         ui.add_space(2.0);
                     }
-                    if ui
+                    if self.config.dev_mode && !self.quake {
+                        ui.menu_button(egui::RichText::new("+").color(fg), |ui| self.dev_plus_menu(ui))
+                            .response
+                            .on_hover_text(t("Nouveau terminal ou agent d'IA"));
+                    } else if ui
                         .add(egui::Button::new(egui::RichText::new("+").color(fg)).fill(Color32::TRANSPARENT).stroke(Stroke::NONE))
                         .on_hover_text(new_tab_tip)
                         .clicked()
@@ -3579,12 +3671,20 @@ impl NovaApp {
                         if ui.add(flat("⌘")).on_hover_text(palette_tip).clicked() {
                             actions.push(Action::CommandPalette);
                         }
+                        if dev_bar {
+                            ui.add_space(4.0);
+                            // Icônes seules : la barre d'onglets n'a que la largeur du terminal.
+                            dev_right_click = self.dev_right_toggles(ui, fg, true);
+                        }
                     });
                 });
                 clicked = ui.ui_contains_pointer() && ui.input(|i| i.pointer.any_click());
             });
         if let Some(i) = select {
             self.set_active(i);
+        }
+        if let Some(changes) = dev_right_click {
+            self.dev_right_click(changes);
         }
         if let Some(i) = rename {
             self.set_active(i);
@@ -3651,14 +3751,26 @@ impl NovaApp {
             &[&self.bindings.first_shortcut(Action::CommandPalette), &self.bindings.first_shortcut(Action::Help)],
         );
         let radius = self.window_radius();
-        let cr = CornerRadius { nw: 0, ne: 0, sw: radius, se: radius };
+        let dev = self.config.dev_mode && !self.quake;
+        let cr = CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: if dev && self.config.dev_left { 0 } else { radius },
+            se: if dev && self.config.dev_right { 0 } else { radius },
+        };
         egui::TopBottomPanel::bottom("status_bar")
             .frame(egui::Frame::NONE.fill(surface).corner_radius(cr).inner_margin(egui::Margin::symmetric(10, 4)))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(info).small().color(fg)).truncate());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new(hint).small().color(fg.gamma_multiply(0.6)));
+                // L'aide à droite d'abord (si elle tient), puis l'info tronquée dans le reste.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let hint = egui::RichText::new(hint).small().color(fg.gamma_multiply(0.6));
+                    let hint_w = egui::WidgetText::from(hint.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
+                    if ui.available_width() > hint_w + 220.0 {
+                        ui.label(hint);
+                        ui.add_space(8.0);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(info).small().color(fg)).truncate());
                     });
                 });
             });
@@ -3909,6 +4021,7 @@ impl NovaApp {
                 self.theme_sig.hash(&mut h);
                 self.font_reload.hash(&mut h);
                 self.applied_font.hash(&mut h);
+                self.config.ligatures.hash(&mut h);
                 h.finish()
             };
             // Atlas de glyphes recréé (autre écran, autre échelle…) : tout reconstruire.
@@ -3928,7 +4041,14 @@ impl NovaApp {
                 let Some(pane) = self.panes.get_mut(id) else { continue };
                 pane.resize(cols, rows, self.metrics.cell_w, self.metrics.cell_h);
                 if pane.dirty || pane.cached.is_empty() || pane.cache_key != render_key(*pr) {
-                    render::build_shapes(&self.ctx, pane, *pr, &self.theme, &self.config, self.metrics, &mut self.font_cache, render_key(*pr));
+                    let lig = if self.config.ligatures {
+                        let (family, catalog) = (&self.config.font_family, self.font_catalog.as_ref());
+                        self.ligatures.ensure_face("term", || fonts::regular_bytes(family, catalog));
+                        Some(&mut self.ligatures)
+                    } else {
+                        None
+                    };
+                    render::build_shapes(&self.ctx, pane, *pr, &self.theme, &self.config, self.metrics, &mut self.font_cache, render_key(*pr), lig);
                     pane.refresh_marks();
                     pane.dirty = false;
                 }
@@ -4294,7 +4414,9 @@ impl NovaApp {
         let mut close = false;
         let screen = ctx.screen_rect();
         let width = (screen.width() - 40.0).clamp(240.0, 600.0);
+        let dev = self.config.dev_mode && !self.quake;
         let hint = match mode {
+            PaletteMode::All if dev => t("Fichier du projet, Space, action ou commande à lancer…  (↑ ↓ Entrée, Échap)"),
             PaletteMode::All => t("Commande, snippet, profil ou « thème … »  (↑ ↓ Entrée, Échap)"),
             PaletteMode::Snippets => t("Commandes favorites…  (Paramètres → Snippets pour en ajouter)"),
             PaletteMode::Profiles => t("Profils de projet…  (« Enregistrer la disposition comme profil »)"),
@@ -4954,7 +5076,8 @@ impl eframe::App for NovaApp {
                     }
                     if text_focus {
                         // Tab ne doit jamais sortir d'un champ vers un bouton.
-                        if key != Key::Tab {
+                        // (sauf dans l'éditeur de code, où elle indente).
+                        if key != Key::Tab || focused == Some(dev::editor_id()) {
                             kept.push(ev);
                         }
                         continue;
@@ -5132,13 +5255,16 @@ impl eframe::App for NovaApp {
         }
 
         self.render_window_bg(ctx);
-        if self.config.custom_decorations && !self.fullscreen && !self.quake {
+        if self.title_bar_visible() {
             self.render_title_bar(ctx);
         }
         self.render_banner(ctx);
         self.render_appimage_offer(ctx);
         self.render_update_banner(ctx);
+        self.dev_scan(time);
+        self.render_dev_panels(ctx, time);
         self.render_tab_bar(ctx);
+        self.render_dev_header(ctx, time);
         self.render_status_bar(ctx, time);
         self.render_central(ctx, time);
         self.render_resize_handles(ctx);
@@ -5272,6 +5398,10 @@ impl eframe::App for NovaApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_session();
+        // Fichier de l'éditeur intégré : enregistré si l'enregistrement automatique est actif.
+        if self.config.editor_autosave != crate::config::AutoSave::Off {
+            self.dev_save_if_dirty();
+        }
         guard::disarm();
         if self.quake {
             return;
