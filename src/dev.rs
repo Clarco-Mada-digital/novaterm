@@ -22,6 +22,67 @@ pub(super) fn editor_id() -> Id {
     Id::new("nova_dev_editor")
 }
 
+/// Empreinte rapide du texte (évite d'envoyer un `didChange` identique).
+fn text_stamp(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// Début du mot (indice de caractère) qui précède le curseur.
+fn word_start(text: &str, cursor: usize) -> usize {
+    let byte = text.char_indices().nth(cursor).map(|(b, _)| b).unwrap_or(text.len());
+    let mut start = cursor;
+    for ch in text[..byte].chars().rev() {
+        if ch.is_alphanumeric() || ch == '_' || ch == '$' {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    start
+}
+
+/// Position LSP (ligne, colonne en unités UTF-16) d'un indice de caractère.
+fn lsp_position(text: &str, cursor: usize) -> (u32, u32) {
+    let (mut line, mut col) = (0u32, 0u32);
+    for (i, ch) in text.chars().enumerate() {
+        if i >= cursor {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 0;
+        } else {
+            col += ch.len_utf16() as u32;
+        }
+    }
+    (line, col)
+}
+
+/// Remplace le préfixe tapé par le texte de l'élément et replace le curseur.
+fn apply_completion(f: &mut OpenFile, ctx: &egui::Context, popup: &Popup, item: &crate::lsp::Item) {
+    if f.readonly {
+        return;
+    }
+    let n = f.text.chars().count();
+    let start = popup.start.min(n);
+    let end = popup.end.clamp(start, n);
+    let byte = |k: usize| f.text.char_indices().nth(k).map(|(b, _)| b).unwrap_or(f.text.len());
+    let (a, b) = (byte(start), byte(end));
+    if a > b || b > f.text.len() {
+        return;
+    }
+    f.text.replace_range(a..b, &item.insert);
+    let new = start + item.insert.chars().count();
+    if let Some(mut st) = egui::text_edit::TextEditState::load(ctx, editor_id()) {
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new))));
+        st.store(ctx, editor_id());
+    }
+    ctx.memory_mut(|m| m.request_focus(editor_id()));
+}
+
 /// Rafraîchissement du dossier courant / de l'agent de chaque panneau
 /// (macOS lance `lsof` / `ps` pour cela : moins souvent).
 const SCAN_EVERY: f64 = if cfg!(target_os = "macos") { 2.5 } else { 1.0 };
@@ -275,6 +336,36 @@ pub(super) struct DevState {
     file_index: Option<FileIndex>,
     file_index_rx: Option<Receiver<FileIndex>>,
     flat_cache: Option<FlatCache>,
+    // --- assistance du langage (LSP) ---
+    /// Serveur du fichier ouvert : un seul à la fois, et seulement si demandé.
+    lsp: Option<crate::lsp::Session>,
+    /// Fichier pour lequel aucun serveur n'est installé (on ne réessaie pas).
+    lsp_unavailable: Option<PathBuf>,
+    /// Empreinte du texte déjà transmis au serveur.
+    lsp_sent: u64,
+    /// Diagnostics convertis en indices de caractères du texte affiché.
+    lsp_marks: Vec<crate::lsp::Mark>,
+    /// Demande de complétion en attente : (numéro, début, fin en caractères).
+    lsp_pending: Option<(u64, usize, usize)>,
+    lsp_seq: u64,
+    /// Envoi de la complétion prévu à cette date.
+    lsp_due: Option<f64>,
+    /// Le serveur n'a pas pu démarrer ou s'est arrêté.
+    lsp_error: Option<String>,
+    completion: Option<Popup>,
+    /// Position du curseur (indice de caractère) à la dernière frame.
+    cursor_char: usize,
+}
+
+/// Liste de complétion affichée sous le curseur.
+struct Popup {
+    items: Vec<crate::lsp::Item>,
+    sel: usize,
+    /// Intervalle remplacé par l'élément choisi (indices de caractères).
+    start: usize,
+    end: usize,
+    /// Position à l'écran du coin supérieur gauche (calculée au dessin).
+    anchor: Option<Pos2>,
 }
 
 impl DevState {
@@ -319,6 +410,16 @@ impl DevState {
             file_index: None,
             file_index_rx: None,
             flat_cache: None,
+            lsp: None,
+            lsp_unavailable: None,
+            lsp_sent: 0,
+            lsp_marks: Vec::new(),
+            lsp_pending: None,
+            lsp_seq: 0,
+            lsp_due: None,
+            lsp_error: None,
+            completion: None,
+            cursor_char: 0,
         }
     }
 
@@ -1593,12 +1694,176 @@ impl NovaApp {
         let name = display_name(&f.path);
         match f.save() {
             Ok(()) => {
+                if let Some(s) = self.dev.lsp.as_ref() {
+                    if s.path() == f.path {
+                        s.save();
+                    }
+                }
                 if notify {
                     self.toast(crate::i18n::tf("{} enregistré", &[&name]));
                 }
                 self.dev.git_at = -10.0;
             }
             Err(e) => self.toast(crate::i18n::tf("Enregistrement impossible : {}", &[&e])),
+        }
+    }
+
+    /// Arrête le serveur de langage (fichier fermé, réglage coupé, vue fermée).
+    fn dev_lsp_kill(&mut self) {
+        self.dev.lsp = None;
+        self.dev.lsp_marks.clear();
+        self.dev.lsp_pending = None;
+        self.dev.lsp_due = None;
+        self.dev.completion = None;
+    }
+
+    /// Démarre (ou arrête) le serveur selon le fichier ouvert et le réglage.
+    /// Rien n'est lancé si l'assistance est désactivée ou si le langage n'est
+    /// pas couvert : un simple terminal ne démarre aucun processus.
+    fn dev_lsp_sync(&mut self, space: Option<&Path>) {
+        if !self.config.editor_lsp || !self.config.dev_right || self.config.dev_right_changes {
+            self.dev_lsp_kill();
+            self.dev.lsp_unavailable = None;
+            self.dev.lsp_error = None;
+            return;
+        }
+        let Some(f) = self.dev.open_file.as_ref() else {
+            self.dev_lsp_kill();
+            self.dev.lsp_unavailable = None;
+            return;
+        };
+        let (path, ext, len) = (f.path.clone(), f.ext.clone(), f.text.len());
+        if self.dev.lsp.as_ref().is_some_and(|s| s.path() == path.as_path()) {
+            return;
+        }
+        self.dev_lsp_kill();
+        if !crate::lsp::supports(&ext) || len > crate::lsp::MAX_TEXT || self.dev.lsp_unavailable.as_ref() == Some(&path) {
+            self.dev.lsp_unavailable = Some(path);
+            return;
+        }
+        let root = space.map(Path::to_path_buf).or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_else(|| path.clone());
+        let text = self.dev.open_file.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+        match crate::lsp::Session::start(&root, &path, text.clone()) {
+            Ok(Some(s)) => {
+                self.dev.lsp_sent = text_stamp(&text);
+                self.dev.lsp = Some(s);
+                self.dev.lsp_error = None;
+            }
+            Ok(None) => self.dev.lsp_unavailable = Some(path),
+            Err(e) => {
+                self.dev.lsp_unavailable = Some(path);
+                self.dev.lsp_error = Some(e);
+            }
+        }
+    }
+
+    /// Envoie le texte au serveur et récupère diagnostics et complétions.
+    fn dev_lsp_poll(&mut self, ctx: &egui::Context, time: f64) {
+        if self.dev.lsp.is_none() {
+            self.dev.lsp_due = None;
+            return;
+        }
+        let ready = self.dev.lsp.as_ref().is_some_and(|s| s.is_ready());
+        let events = self.dev.lsp.as_mut().map(|s| s.poll()).unwrap_or_default();
+        // Modifications : synchronisation complète, après une courte accalmie.
+        if ready && time - self.dev.last_edit >= 0.30 {
+            self.dev_lsp_flush();
+        }
+        if let Some(due) = self.dev.lsp_due {
+            if time >= due {
+                self.dev.lsp_due = None;
+                // La complétion doit porter sur le texte affiché : on envoie
+                // d'abord la modification encore en attente.
+                self.dev_lsp_flush();
+                self.dev_lsp_completion(false);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64((due - time).max(0.01)));
+            }
+        }
+        for ev in events {
+            match ev {
+                crate::lsp::Event::Diagnostics(_, d) => {
+                    let same = match (&self.dev.open_file, &self.dev.lsp) {
+                        (Some(f), Some(s)) => f.path == s.path(),
+                        _ => false,
+                    };
+                    if same {
+                        if let Some(f) = &self.dev.open_file {
+                            self.dev.lsp_marks = crate::lsp::char_marks(&f.text, &d);
+                        }
+                    }
+                }
+                crate::lsp::Event::Completion(seq, items) => {
+                    let Some((pending, start, end)) = self.dev.lsp_pending.take() else { continue };
+                    if pending != seq || end != self.dev.cursor_char {
+                        continue;
+                    }
+                    let Some(f) = self.dev.open_file.as_ref() else { continue };
+                    let prefix: String = f.text.chars().skip(start).take(end.saturating_sub(start)).collect();
+                    let filtered: Vec<_> = items.into_iter().filter(|i| i.matches(&prefix)).take(50).collect();
+                    self.dev.completion = (!filtered.is_empty()).then_some(Popup { items: filtered, sel: 0, start, end, anchor: None });
+                }
+                crate::lsp::Event::Closed(msg) => {
+                    self.dev.lsp = None;
+                    self.dev.lsp_marks.clear();
+                    self.dev.lsp_pending = None;
+                    self.dev.completion = None;
+                    self.dev.lsp_error = Some(if msg.is_empty() { t("Serveur de langage arrêté").to_string() } else { msg });
+                }
+                _ => {}
+            }
+        }
+        if self.dev.lsp.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+
+    /// Envoie le texte courant au serveur s'il a changé (et si c'est bien le
+    /// fichier de la session).
+    fn dev_lsp_flush(&mut self) {
+        let same = match (&self.dev.open_file, &self.dev.lsp) {
+            (Some(f), Some(s)) => f.path == s.path(),
+            _ => false,
+        };
+        if !same {
+            return;
+        }
+        let Some(f) = &self.dev.open_file else { return };
+        let stamp = text_stamp(&f.text);
+        if stamp == self.dev.lsp_sent {
+            return;
+        }
+        let text = f.text.clone();
+        if let Some(s) = self.dev.lsp.as_mut() {
+            s.change(&text);
+        }
+        self.dev.lsp_sent = stamp;
+    }
+
+    /// Demande la complétion au serveur (position du curseur de la dernière frame).
+    fn dev_lsp_completion(&mut self, force: bool) {
+        if !self.dev.lsp.as_ref().is_some_and(|s| s.is_ready()) {
+            return;
+        }
+        let Some(f) = self.dev.open_file.as_ref() else { return };
+        if f.readonly {
+            return;
+        }
+        let cursor = self.dev.cursor_char.min(f.text.chars().count());
+        let start = word_start(&f.text, cursor);
+        if !force {
+            let prev = f.text.chars().nth(cursor.wrapping_sub(1));
+            let after_dot = matches!(prev, Some('.') | Some(':') | Some('>'));
+            if start == cursor && !after_dot {
+                return;
+            }
+        }
+        let (line, character) = lsp_position(&f.text, cursor);
+        self.dev.lsp_seq += 1;
+        let seq = self.dev.lsp_seq;
+        self.dev.lsp_pending = Some((seq, start, cursor));
+        if let Some(s) = self.dev.lsp.as_mut() {
+            s.completion(line, character, seq);
         }
     }
 
@@ -1663,9 +1928,13 @@ impl NovaApp {
     /// Les deux colonnes (avant la barre d'onglets : elles prennent toute la hauteur).
     pub(super) fn render_dev_panels(&mut self, ctx: &egui::Context, time: f64) {
         if !self.config.dev_mode {
+            self.dev_lsp_kill();
             return;
         }
         let space = self.active_space();
+        // L'assistance du langage ne tourne que pour l'éditeur affiché.
+        self.dev_lsp_sync(space.as_deref());
+        self.dev_lsp_poll(ctx, time);
         // Le statut sert aussi à colorer l'arborescence : on le lit dès que la colonne est là.
         let need_git = self.config.dev_right;
         self.dev_poll_git(time, if need_git { space.as_deref() } else { None });
@@ -2228,6 +2497,23 @@ impl NovaApp {
                 });
             });
         });
+        if let Some(s) = &self.dev.lsp {
+            let errors = self.dev.lsp_marks.iter().filter(|m| m.severity == 1).count();
+            let warnings = self.dev.lsp_marks.iter().filter(|m| m.severity == 2).count();
+            let mut txt = format!("◆ {}", s.name());
+            if !s.is_ready() {
+                txt.push_str(t(" — démarrage…"));
+            }
+            if errors > 0 {
+                txt.push_str(&format!(" · {errors} ✖"));
+            }
+            if warnings > 0 {
+                txt.push_str(&format!(" · {warnings} ⚠"));
+            }
+            ui.label(egui::RichText::new(txt).small().color(if errors > 0 { warn } else { dim }));
+        } else if let Some(e) = &self.dev.lsp_error {
+            ui.label(egui::RichText::new(format!("◆ {}", truncate(e, 90))).small().color(warn));
+        }
         if readonly {
             ui.label(egui::RichText::new(t("Lecture seule (droits ou encodage non UTF-8)")).small().color(warn));
         }
@@ -2256,6 +2542,44 @@ impl NovaApp {
             });
         }
         ui.add_space(2.0);
+
+        // Complétion : les touches sont traitées avant le champ de texte, qui
+        // consommerait sinon Entrée, Tab et les flèches.
+        let popup_open = self.dev.completion.is_some();
+        let (mut nav, mut accept, mut cancel, mut manual) = (0i32, false, false, false);
+        if ui.ctx().memory(|m| m.has_focus(editor_id())) {
+            ui.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::CTRL, Key::Space) {
+                    manual = true;
+                }
+                if popup_open {
+                    if i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
+                        nav += 1;
+                    }
+                    if i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
+                        nav -= 1;
+                    }
+                    if i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::NONE, Key::Tab) {
+                        accept = true;
+                    }
+                    if i.consume_key(egui::Modifiers::NONE, Key::Escape) {
+                        cancel = true;
+                    }
+                }
+            });
+        }
+        if nav != 0 {
+            if let Some(p) = self.dev.completion.as_mut() {
+                let n = p.items.len().max(1) as i32;
+                p.sel = (p.sel as i32 + nav).rem_euclid(n) as usize;
+            }
+        }
+        if cancel {
+            self.dev.completion = None;
+        }
+        if manual {
+            self.dev.lsp_due = Some(time);
+        }
 
         let size = self.config.editor_font_size.clamp(8.0, 40.0);
         let font = egui::FontId::new(size, egui::FontFamily::Name(crate::fonts::EDITOR_FAMILY.into()));
@@ -2298,7 +2622,12 @@ impl NovaApp {
         let ctx = ui.ctx().clone();
         // Partagés entre la mise en page (layouter) et le dessin qui suit.
         let lig = std::cell::RefCell::new(&mut self.ligatures);
+        let err_color = rgb(self.theme.ansi[1]);
+        let info_color = rgb(self.theme.ansi[6]);
+        let mut popup_anchor: Option<Pos2> = None;
+        let mut new_cursor: Option<usize> = None;
         let dev = &mut self.dev;
+        let marks = &dev.lsp_marks[..];
         let Some(f) = dev.open_file.as_mut() else { return };
         let hl_cache = &mut dev.hl_cache;
         let overlays = std::cell::RefCell::new(&mut dev.lig_overlay);
@@ -2385,6 +2714,15 @@ impl NovaApp {
                 let galley = &out.galley;
                 let origin = out.galley_pos;
                 let painter = ui.painter();
+                new_cursor = out.cursor_range.map(|c| c.primary.ccursor.index);
+                if popup_open {
+                    if let Some(c) = out.cursor_range {
+                        if let Some(row) = galley.rows.get(c.primary.rcursor.row) {
+                            let x = row.glyphs.get(c.primary.rcursor.column).map(|g| g.pos.x).unwrap_or(row.rect.right());
+                            popup_anchor = Some(origin + Vec2::new(x, row.rect.bottom()));
+                        }
+                    }
+                }
                 // Numéros de ligne (une ligne coupée par le retour à la ligne ne compte qu'une fois).
                 let cursor_row = out.cursor_range.map(|c| c.primary.rcursor.row);
                 // Ligne (au sens du fichier) de chaque rangée affichée.
@@ -2444,6 +2782,68 @@ impl NovaApp {
                         }
                     }
                 }
+                // Diagnostics du serveur de langage : soulignement ondulé,
+                // message au survol. Seules les lignes visibles sont dessinées.
+                if !marks.is_empty() {
+                    let clip = ui.clip_rect();
+                    let nchars = f.text.chars().count();
+                    let pointer = ui.ctx().pointer_hover_pos();
+                    let hover_char = pointer.and_then(|p| {
+                        let rel = p - origin;
+                        (rel.x >= 0.0 && rel.y >= 0.0 && rel.y <= galley.size().y && rel.x <= galley.size().x)
+                            .then(|| galley.cursor_from_pos(rel).ccursor.index)
+                    });
+                    let mut hover: Option<&crate::lsp::Mark> = None;
+                    for m in marks {
+                        let a = m.start.min(nchars);
+                        let b = m.end.max(a).min(nchars);
+                        if let (Some(h), true) = (hover_char, hover.is_none()) {
+                            if h >= a && h < b.max(a + 1) {
+                                hover = Some(m);
+                            }
+                        }
+                        let color = match m.severity {
+                            1 => err_color,
+                            2 => warn,
+                            3 => info_color,
+                            _ => dim,
+                        };
+                        let c0 = galley.from_ccursor(egui::text::CCursor::new(a));
+                        let c1 = galley.from_ccursor(egui::text::CCursor::new(b));
+                        let last_row = galley.rows.len().saturating_sub(1);
+                        for ri in c0.rcursor.row..=c1.rcursor.row.min(last_row) {
+                            let Some(row) = galley.rows.get(ri) else { break };
+                            let x0 = if ri == c0.rcursor.row {
+                                row.glyphs.get(c0.rcursor.column).map(|g| g.pos.x).unwrap_or(row.rect.right())
+                            } else {
+                                row.rect.left()
+                            };
+                            let x1 = if ri == c1.rcursor.row {
+                                row.glyphs.get(c1.rcursor.column).map(|g| g.pos.x).unwrap_or(row.rect.right())
+                            } else {
+                                row.rect.right()
+                            };
+                            let y = origin.y + row.rect.bottom() - 2.0;
+                            let (sx, ex) = (origin.x + x0, origin.x + x1.max(x0 + 3.0));
+                            if y < clip.top() - 2.0 || y > clip.bottom() + 2.0 || ex < clip.left() || sx > clip.right() {
+                                continue;
+                            }
+                            let mut pts = Vec::with_capacity(24);
+                            let (mut x, mut up) = (sx, true);
+                            while x <= ex {
+                                pts.push(Pos2::new(x, y - if up { 1.2 } else { 0.0 }));
+                                x += 2.5;
+                                up = !up;
+                            }
+                            painter.add(Shape::line(pts, egui::Stroke::new(1.0, color)));
+                        }
+                    }
+                    if let Some(m) = hover {
+                        if !m.message.is_empty() {
+                            let _ = r.clone().on_hover_text(m.message.as_str());
+                        }
+                    }
+                }
                 if focused && ui.input(|i| i.key_pressed(Key::S) && i.modifiers.command) {
                     save = true;
                 }
@@ -2466,8 +2866,85 @@ impl NovaApp {
             });
         });
         self.dev.editor_drawn = true;
+        if let Some(c) = new_cursor {
+            if self.dev.completion.is_some() && c != self.dev.cursor_char {
+                self.dev.completion = None;
+            }
+            self.dev.cursor_char = c;
+        }
+        if let Some(p) = self.dev.completion.as_mut() {
+            p.anchor = popup_anchor;
+        }
+        // Entrée / Tab choisit l'élément sélectionné ; un clic aussi.
+        let mut pick: Option<usize> = if accept { self.dev.completion.as_ref().map(|p| p.sel) } else { None };
+        if let Some(p) = &self.dev.completion {
+            if let Some(anchor) = p.anchor {
+                let mut clicked = None;
+                egui::Area::new(egui::Id::new("nova_dev_completion"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(anchor + Vec2::new(0.0, 3.0))
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_max_width(460.0);
+                            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                                for (i, item) in p.items.iter().enumerate() {
+                                    let mut job = egui::text::LayoutJob::default();
+                                    let icon = match item.kind {
+                                        2 | 3 => "ƒ ",
+                                        5 | 10 => "· ",
+                                        6 | 21 => "v ",
+                                        7 | 22 | 23 => "◈ ",
+                                        9 => "▤ ",
+                                        14 => "K ",
+                                        15 => "✂ ",
+                                        _ => "",
+                                    };
+                                    if !icon.is_empty() {
+                                        job.append(icon, 0.0, egui::TextFormat::simple(egui::FontId::monospace(12.0), dim));
+                                    }
+                                    let mut fmt = egui::TextFormat::simple(egui::FontId::monospace(12.0), fg);
+                                    if item.deprecated {
+                                        fmt.strikethrough = egui::Stroke::new(1.0, dim);
+                                    }
+                                    job.append(&item.label, 0.0, fmt);
+                                    if !item.detail.is_empty() {
+                                        job.append(&format!("  {}", item.detail), 0.0, egui::TextFormat::simple(egui::FontId::proportional(11.0), dim));
+                                    }
+                                    let resp = ui.selectable_label(i == p.sel, job);
+                                    if resp.clicked() {
+                                        clicked = Some(i);
+                                    }
+                                    if i == p.sel {
+                                        resp.scroll_to_me(None);
+                                    }
+                                }
+                            });
+                        });
+                    });
+                if let Some(i) = clicked {
+                    if let Some(p) = self.dev.completion.as_mut() {
+                        p.sel = i;
+                    }
+                    pick = Some(i);
+                }
+            }
+        }
+        if let Some(i) = pick {
+            let popup = self.dev.completion.take();
+            if let (Some(p), Some(f)) = (popup, self.dev.open_file.as_mut()) {
+                if let Some(item) = p.items.get(i) {
+                    apply_completion(f, ui.ctx(), &p, item);
+                    self.dev.cursor_char = p.start + item.insert.chars().count();
+                    self.dev.last_edit = time;
+                }
+            }
+        }
         if changed {
             self.dev.last_edit = time;
+            if self.dev.lsp.is_some() {
+                self.dev.completion = None;
+                self.dev.lsp_due = Some(time + 0.22);
+            }
         }
         // Enregistrement automatique (discret : pas de notification à chaque fois).
         let mut auto = false;

@@ -25,6 +25,7 @@ mod input;
 mod keys;
 mod layout;
 mod links;
+mod lsp;
 mod platform;
 mod quake;
 mod render;

@@ -1020,3 +1020,8 @@ refusé	refused
 ✦ Gemini : résumer le document	✦ Gemini: summarize the document
 ✦ Gemini : transcrire (Markdown)	✦ Gemini: transcribe (Markdown)
 ✦ Image Gemini : {}	✦ Gemini image: {}
+Éditeur : assistance du langage (LSP)	Editor: language assistance (LSP)
+Erreurs soulignées et complétion (Ctrl+Espace)	Underlined errors and completion (Ctrl+Space)
+Désactivé par défaut : aucun processus n'est lancé pour un simple terminal. Activé, un seul serveur tourne, uniquement pour le fichier ouvert, et seulement s'il est déjà installé.	Off by default: nothing is started for a plain terminal. When on, a single server runs, only for the open file, and only if it is already installed.
+Serveurs reconnus : rust-analyzer, pyright / basedpyright / pylsp, typescript-language-server, clangd, gopls, lua-language-server, bash-language-server, taplo, yaml-language-server, vscode-json-language-server.	Supported servers: rust-analyzer, pyright / basedpyright / pylsp, typescript-language-server, clangd, gopls, lua-language-server, bash-language-server, taplo, yaml-language-server, vscode-json-language-server.
+ — démarrage…	 — starting…

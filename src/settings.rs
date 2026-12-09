@@ -842,6 +842,11 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
         ui.checkbox(&mut config.editor_auto_reload, t("Recharger un fichier modifié ailleurs (agent d'IA…)"));
         hint(ui, t("Si vous avez des modifications en cours, NovaTerm vous prévient au lieu d'écraser votre travail."));
     });
+    card(ui, t("Éditeur : assistance du langage (LSP)"), |ui| {
+        ui.checkbox(&mut config.editor_lsp, t("Erreurs soulignées et complétion (Ctrl+Espace)"));
+        hint(ui, t("Désactivé par défaut : aucun processus n'est lancé pour un simple terminal. Activé, un seul serveur tourne, uniquement pour le fichier ouvert, et seulement s'il est déjà installé."));
+        hint(ui, t("Serveurs reconnus : rust-analyzer, pyright / basedpyright / pylsp, typescript-language-server, clangd, gopls, lua-language-server, bash-language-server, taplo, yaml-language-server, vscode-json-language-server."));
+    });
     card(ui, t("Spaces et agents"), |ui| {
         ui.checkbox(&mut config.dev_agent_notify, t("Prévenir quand un agent a fini ou attend ma réponse"));
         hint(ui, t("Notification du bureau si NovaTerm est en arrière-plan, pastille sur l'onglet sinon."));
@@ -1017,6 +1022,7 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
             config.editor_trim_trailing = d.editor_trim_trailing;
             config.editor_final_newline = d.editor_final_newline;
             config.editor_auto_reload = d.editor_auto_reload;
+            config.editor_lsp = d.editor_lsp;
             // Ce que l'utilisateur a saisi (Spaces, agents) est conservé.
             (config.dev_mode, config.dev_spaces, config.dev_agents_extra) = (mode, spaces, extra);
         }

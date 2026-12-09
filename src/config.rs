@@ -388,6 +388,9 @@ pub struct Config {
     pub editor_final_newline: bool,
     /// Recharger tout seul un fichier modifié ailleurs (agent d'IA…).
     pub editor_auto_reload: bool,
+    /// Assistance du langage (serveur LSP) : erreurs soulignées et complétion.
+    /// Désactivée par défaut ; rien n'est lancé pour un simple terminal.
+    pub editor_lsp: bool,
     /// Contrôle des terminaux par les agents d'IA (MCP). Jamais modifié par un import.
     pub agent_control: AgentControl,
     /// Les agents accèdent à tous les terminaux (sinon : seulement ceux qu'ils ont ouverts).
@@ -639,6 +642,7 @@ impl Default for Config {
             editor_trim_trailing: false,
             editor_final_newline: false,
             editor_auto_reload: true,
+            editor_lsp: false,
             agent_control: AgentControl::Off,
             agent_control_all: false,
             agent_open_split: false,
