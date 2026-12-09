@@ -104,8 +104,8 @@ impl Provider {
             Provider::Groq => "llama-3.3-70b-versatile",
             Provider::OpenRouter => "openrouter/auto",
             Provider::Custom => "",
-            // Celui de gemini-api (modifiable ; « Lister les modèles » donne les autres).
-            Provider::GeminiCli => "",
+            // Disponible avec l'offre gratuite (modifiable ; « Lister les modèles » donne les autres).
+            Provider::GeminiCli => "gemini-4-hydrogen",
         }
     }
 
@@ -981,6 +981,22 @@ Text shown as [masqué] was hidden for privacy: never ask for it."
     s
 }
 
+/// Demande d'un message de commit à écrire directement dans le champ (sans bloc de code).
+pub fn commit_message_request(diff: &str) -> String {
+    format!(
+        "Write a git commit message for these changes: a short summary line (max 72 characters, imperative mood), a blank line, \
+then a few bullet points if useful. Answer with the commit message ONLY: no introduction, no code block, no git command.\n\n```diff\n{diff}```"
+    )
+}
+
+/// Retire d'éventuelles clôtures ``` autour d'un message de commit.
+pub fn strip_fences(text: &str) -> String {
+    let t = text.trim();
+    let t = t.strip_prefix("```").map(|r| r.split_once('\n').map(|x| x.1).unwrap_or("")).unwrap_or(t);
+    let t = t.trim_end().strip_suffix("```").unwrap_or(t);
+    t.trim().to_string()
+}
+
 pub fn user_message(task: &Task) -> String {
     match task {
         Task::Ask { question } => question.clone(),
@@ -1100,6 +1116,12 @@ mod tests {
         }
         assert!(!text.trim().is_empty());
         eprintln!("réponse : {text}");
+    }
+
+    #[test]
+    fn fences() {
+        assert_eq!(strip_fences("```text\nFix bug\n\n- a\n```"), "Fix bug\n\n- a");
+        assert_eq!(strip_fences("Add x"), "Add x");
     }
 
     #[test]

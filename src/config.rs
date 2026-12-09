@@ -346,6 +346,8 @@ pub struct Config {
     pub dev_right_width: f32,
     /// Colonne de droite sur « Changements » (sinon « Fichiers »).
     pub dev_right_changes: bool,
+    /// Prévenir quand un agent d'IA a fini de travailler (ou attend une réponse).
+    pub dev_agent_notify: bool,
     /// Part de la hauteur pour la liste des fichiers modifiés (le reste : le diff).
     pub dev_changes_split: f32,
     /// Part de la hauteur de la colonne de gauche pour les Spaces (le reste : les agents).
@@ -436,6 +438,8 @@ pub struct Config {
     // --- Suggestions ---
     /// Injecter l'intégration shell (zsh) : nécessaire aux suggestions.
     pub shell_integration: bool,
+    /// Alias ajoutés par NovaTerm à bash, zsh et PowerShell (« nom = commande » par ligne).
+    pub shell_aliases: String,
     /// Texte fantôme : suggestion de fin de commande depuis l'historique.
     pub suggestions: bool,
     /// Liste déroulante de suggestions sous le curseur.
@@ -612,6 +616,7 @@ impl Default for Config {
             dev_left_width: 230.0,
             dev_right_width: 320.0,
             dev_right_changes: false,
+            dev_agent_notify: true,
             dev_changes_split: 0.35,
             dev_left_split: 0.58,
             dev_panel_opacity: 0.55,
@@ -658,6 +663,7 @@ impl Default for Config {
             word_separators: ",│`|:\"' ()[]{}<>\t".to_string(),
             warn_multiline_paste: false,
             keybindings: BTreeMap::new(),
+            shell_aliases: String::new(),
             shell_integration: true,
             suggestions: true,
             suggest_list: false,

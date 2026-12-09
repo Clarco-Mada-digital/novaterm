@@ -194,15 +194,43 @@ fn cmd_prompt() -> String {
     format!("$e]6973;A$e\\$e]6973;P;$P$e\\{original}$e]6973;B$e\\")
 }
 
-fn integration_dir(shell: &str) -> Option<PathBuf> {
+/// Alias de NovaTerm (« nom = commande », un par ligne) : seulement les lignes
+/// sûres. Le nom et la commande ne contiennent aucun caractère spécial du shell,
+/// si bien qu'ils s'écrivent tels quels dans bash, zsh et PowerShell.
+pub fn parse_aliases(text: &str) -> Vec<(String, String)> {
+    let ok_name = |n: &str| !n.is_empty() && n.len() <= 40 && !n.starts_with('-') && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let ok_cmd = |c: &str| !c.is_empty() && c.len() <= 200 && !c.starts_with('-') && c.chars().all(|c| c.is_alphanumeric() || " _./:=@+-,".contains(c));
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(n, c)| (n.trim().to_string(), c.split_whitespace().collect::<Vec<_>>().join(" ")))
+        .filter(|(n, c)| ok_name(n) && ok_cmd(c))
+        .collect()
+}
+
+/// Définitions des alias pour un shell. Un alias ne masque jamais ce qui existe
+/// déjà sous ce nom : programme (installé plus tard, par exemple), commande
+/// intégrée du shell (`cd`…), mot réservé, alias ou fonction de l'utilisateur.
+fn alias_block(shell: &str, aliases: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (name, cmd) in aliases {
+        out.push_str(&match shell {
+            "zsh" => format!("(( $+commands[{name}] || $+builtins[{name}] || $+reswords[(r){name}] || $+aliases[{name}] || $+functions[{name}] )) || alias {name}='{cmd}'\n"),
+            "bash" => format!("type {name} >/dev/null 2>&1 || alias {name}='{cmd}'\n"),
+            _ => format!("if (-not (Get-Command {name} -ErrorAction Ignore)) {{ function global:{name} {{ {cmd} @args }} }}\n"),
+        });
+    }
+    out
+}
+
+fn integration_dir(shell: &str, aliases: &[(String, String)]) -> Option<PathBuf> {
     let dir = dirs::cache_dir()?.join("novaterm").join("shell-integration").join(shell);
     std::fs::create_dir_all(&dir).ok()?;
     let files: Vec<(&str, String)> = match shell {
         "zsh" => vec![
             (".zshenv", ZSHENV.replace("{DIR}", &dir.display().to_string())),
-            ("novaterm.zsh", ZSH_INTEGRATION.to_string()),
+            ("novaterm.zsh", format!("{ZSH_INTEGRATION}{}", alias_block("zsh", aliases))),
         ],
-        _ => vec![("novaterm.bash", BASH_INTEGRATION.to_string())],
+        _ => vec![("novaterm.bash", format!("{BASH_INTEGRATION}{}", alias_block("bash", aliases)))],
     };
     for (name, content) in files {
         let path = dir.join(name);
@@ -296,7 +324,8 @@ pub fn line_clear_keys(shell_path: &str) -> &'static [u8] {
 
 /// Prépare le lancement du shell. `integration` à faux : on se limite au strict
 /// nécessaire (bannière PowerShell, chemin des binaires), sans aucun hook.
-pub fn launch_for(shell_path: &str, integration: bool, suggestions: bool) -> Launch {
+pub fn launch_for(shell_path: &str, integration: bool, suggestions: bool, aliases: &str) -> Launch {
+    let aliases = parse_aliases(aliases);
     let mut launch = Launch::default();
     // Lu par le script PowerShell : NovaTerm suggère, ou laisse PSReadLine le faire.
     launch.env.push(("NOVATERM_SUGGESTIONS".into(), if suggestions { "1" } else { "0" }.into()));
@@ -316,7 +345,7 @@ pub fn launch_for(shell_path: &str, integration: bool, suggestions: bool) -> Lau
     }
     match shell_name(shell_path).as_str() {
         "zsh" => {
-            if let Some(dir) = integration_dir("zsh") {
+            if let Some(dir) = integration_dir("zsh", &aliases) {
                 launch.env.push(("ZDOTDIR".into(), dir.display().to_string()));
                 if let Ok(orig) = std::env::var("ZDOTDIR") {
                     launch.env.push(("NOVATERM_ORIG_ZDOTDIR".into(), orig));
@@ -324,14 +353,15 @@ pub fn launch_for(shell_path: &str, integration: bool, suggestions: bool) -> Lau
             }
         }
         "bash" => {
-            if let Some(dir) = integration_dir("bash") {
+            if let Some(dir) = integration_dir("bash", &aliases) {
                 launch.pre = vec!["--rcfile".into(), dir.join("novaterm.bash").display().to_string(), "-i".into()];
             }
         }
         "pwsh" | "powershell" => {
             launch.pre = vec!["-NoLogo".into(), "-NoExit".into()];
             // `-EncodedCommand` consomme tout ce qui suit : il reste en dernier.
-            launch.post = vec!["-EncodedCommand".into(), encoded_command(PS_INTEGRATION)];
+            let script = format!("{PS_INTEGRATION}{}", alias_block("pwsh", &aliases));
+            launch.post = vec!["-EncodedCommand".into(), encoded_command(&script)];
         }
         "cmd" => launch.env.push(("PROMPT".into(), cmd_prompt())),
         _ => {}
@@ -444,6 +474,15 @@ mod tests {
     }
 
     #[test]
+    fn aliases() {
+        let a = parse_aliases("gemini = gemini-api\nask=gemini-api  generate\nbad = rm -rf ~; x\n$(x) = y\n-x = y\nz = 'q'\n");
+        assert_eq!(a, vec![("gemini".into(), "gemini-api".into()), ("ask".into(), "gemini-api generate".into())]);
+        assert!(alias_block("zsh", &a).contains("$+builtins[gemini]") && alias_block("zsh", &a).contains("|| alias gemini='gemini-api'"));
+        assert!(alias_block("bash", &a).contains("type ask >/dev/null 2>&1 || alias ask='gemini-api generate'"));
+        assert!(alias_block("pwsh", &a).contains("function global:ask { gemini-api generate @args }"));
+    }
+
+    #[test]
     fn names() {
         assert_eq!(shell_name("C:\\Program Files\\Git\\bin\\bash.exe"), "bash");
         assert_eq!(shell_name("\"C:\\Windows\\System32\\cmd.exe\""), "cmd");
@@ -452,7 +491,7 @@ mod tests {
 
     #[test]
     fn powershell_launch() {
-        let l = launch_for("C:\\Program Files\\PowerShell\\7\\pwsh.exe", true, true);
+        let l = launch_for("C:\\Program Files\\PowerShell\\7\\pwsh.exe", true, true, "");
         // Les arguments de l'utilisateur restent avant « -EncodedCommand ».
         let args = l.args_around(&["-NoProfile".to_string()]);
         assert_eq!(args[0], "-NoLogo");
@@ -465,12 +504,12 @@ mod tests {
         assert!(decoded.contains("function global:prompt"), "{decoded}");
         assert!(decoded.contains("6973;B"), "la fin de prompt doit être signalée");
         // Git Bash : « --login -i » n'est plus perdu.
-        let l = launch_for("C:\\Program Files\\Git\\bin\\bash.exe", true, true);
+        let l = launch_for("C:\\Program Files\\Git\\bin\\bash.exe", true, true, "");
         let args = l.args_around(&["--login".to_string(), "-i".to_string()]);
         assert_eq!(args[0], "--rcfile");
         assert_eq!(args[3..], ["--login", "-i"]);
         // cmd : prompt enrichi, aucun argument (le shell reste interactif).
-        let l = launch_for("cmd.exe", true, true);
+        let l = launch_for("cmd.exe", true, true, "");
         assert!(!l.has_args());
         let prompt = l.env.iter().find(|(k, _)| k == "PROMPT").map(|(_, v)| v.clone()).unwrap_or_default();
         assert!(prompt.starts_with("$e]6973;A$e\\") && prompt.ends_with("$e]6973;B$e\\"), "{prompt}");

@@ -77,11 +77,34 @@ pub(super) struct AgentCtl {
     session_allow: bool,
     /// Terminaux ouverts par un agent : panneau → panneau de l'agent (s'il est connu).
     pub(super) opened: HashMap<u64, Option<u64>>,
+    /// Journal des actions demandées (les plus récentes à la fin) : (moment, texte, acceptée ?).
+    log: VecDeque<(std::time::Instant, String, bool)>,
 }
 
 impl AgentCtl {
     pub(super) fn listening(&self) -> bool {
         self.bridge.is_some()
+    }
+
+    fn record(&mut self, text: String, ok: bool) {
+        if self.log.len() >= 200 {
+            self.log.pop_front();
+        }
+        self.log.push_back((std::time::Instant::now(), text, ok));
+    }
+
+    /// Journal pour les paramètres, du plus récent au plus ancien.
+    pub(super) fn log_lines(&self) -> Vec<(String, bool)> {
+        self.log
+            .iter()
+            .rev()
+            .take(50)
+            .map(|(at, text, ok)| {
+                let s = at.elapsed().as_secs();
+                let ago = if s < 60 { crate::i18n::tf("il y a {} s", &[&s]) } else if s < 3600 { crate::i18n::tf("il y a {} min", &[&(s / 60)]) } else { crate::i18n::tf("il y a {} h", &[&(s / 3600)]) };
+                (format!("{ago} · {text}"), *ok)
+            })
+            .collect()
     }
 }
 
@@ -250,6 +273,11 @@ impl NovaApp {
             self.toast(crate::i18n::tf("Agent : {}", &[&Self::one_line(&format!("{what} {detail}"), 80)]));
         }
         let res = self.agent_exec(&req);
+        if action {
+            let line = Self::one_line(&format!("{what} {detail}"), 120);
+            let ok = res.is_ok();
+            self.agent_ctl.record(line, ok);
+        }
         let _ = req.reply.send(res);
     }
 
@@ -515,6 +543,7 @@ impl NovaApp {
         }
         let Some(ask) = self.agent_ctl.pending.pop_front() else { return };
         if deny {
+            self.agent_ctl.record(format!("{} — {} {}", t("refusé"), ask.what, Self::one_line(&ask.detail, 100)), false);
             let _ = ask.req.reply.send(Err(t("Refusé par l'utilisateur. Ne retentez pas sans lui demander.").to_string()));
             return;
         }
@@ -523,6 +552,7 @@ impl NovaApp {
         }
         // L'état a pu changer pendant l'attente (terminal fermé, commande lancée…).
         let res = self.agent_describe(&ask.req).and_then(|_| self.agent_exec(&ask.req));
+        self.agent_ctl.record(Self::one_line(&format!("{} {}", ask.what, ask.detail), 120), res.is_ok());
         let _ = ask.req.reply.send(res);
     }
 

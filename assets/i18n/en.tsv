@@ -947,3 +947,76 @@ gemini-api n'est pas connecté : lancez « gemini-api auth login » dans un term
 ✖ gemini-api est introuvable sur cet ordinateur	✖ gemini-api was not found on this computer
  — essayez le modèle gratuit « {} » (Paramètres → Assistant IA → Modèle)	 — try the free model “{}” (Settings → AI assistant → Model)
 échec	failed
+Ajouter :	Add:
+Alias (raccourcis de commandes)	Aliases (command shortcuts)
+Annuler les modifications	Discard changes
+Au quotidien avec gemini-api	Everyday use of gemini-api
+Ce n'est pas une copie isolée	This is not an isolated copy
+Chemin refusé	Path refused
+Copie isolée · branche {}	Isolated copy · branch {}
+Copie non supprimée (travail non commité ?) : {}	Copy not removed (uncommitted work?): {}
+Copie supprimée ; branche {} gardée (pas encore fusionnée)	Copy removed; branch {} kept (not merged yet)
+Copie supprimée, branche {} aussi (déjà fusionnée)	Copy removed, branch {} too (already merged)
+Dans NovaTerm	In NovaTerm
+Dans un nouveau terminal, avec gemini-api (le fichier est envoyé à Google)	In a new terminal, with gemini-api (the file is sent to Google)
+Document, image, vidéo	Document, image, video
+En ligne de commande	On the command line
+Exemples : « gemini image "un chat" », « ask "comment lister les ports ouverts ?" ».	Examples: “gemini image "a cat"”, “ask "how do I list open ports?"”.
+Expliquer une erreur	Explain an error
+Fusion	Merge
+Fusionner dans {} (terminal)	Merge into {} (terminal)
+Image	Image
+Indexer ce fichier (git add) et passer au suivant	Stage this file (git add) and go to the next one
+Journal des actions des agents ({})	Agent action log ({})
+Lancer un agent dans une copie isolée	Launch an agent in an isolated copy
+Lancer une tâche du projet (test, build, dev…)	Run a project task (test, build, dev…)
+Le dépôt n'a encore aucun commit	The repository has no commit yet
+Les fichiers et textes envoyés partent chez Google. L'offre gratuite limite certains modèles : gemini-4-hydrogen y fonctionne. Aide complète : « gemini-api --help ».	Files and text you send go to Google. The free tier limits some models: gemini-4-hydrogen works with it. Full help: “gemini-api --help”.
+Modifications annulées : {}	Changes discarded: {}
+Notification du bureau si NovaTerm est en arrière-plan, pastille sur l'onglet sinon.	Desktop notification when NovaTerm is in the background, a dot on the tab otherwise.
+Nouvelle branche et nouveau dossier (git worktree) : l'agent ne touche pas à votre copie de travail	New branch and new folder (git worktree): the agent does not touch your working copy
+Nouvelle branche et nouveau dossier (git worktree) : plusieurs agents en parallèle sans conflit.	New branch and new folder (git worktree): several agents in parallel without conflicts.
+Ou attend votre réponse — {}	Or waiting for your answer — {}
+Ouvre un terminal dans le projet principal avec « git merge » : vous voyez tout, conflits compris	Opens a terminal in the main project with “git merge”: you see everything, conflicts included
+Paramètres → Mode développeur	Settings → Developer mode
+Prévenir quand un agent a fini ou attend ma réponse	Notify me when an agent has finished or is waiting for my answer
+Recherche approfondie	Deep research
+Refusé par git s'il reste du travail non commité ; la branche est gardée si elle n'est pas fusionnée	Refused by git if uncommitted work remains; the branch is kept if it is not merged
+Renommage ou conflit : à régler dans le terminal (git)	Rename or conflict: resolve it in the terminal (git)
+Retirer de l'index	Unstage
+Revenir à la dernière version commitée (demande confirmation)	Go back to the last committed version (asks for confirmation)
+Rédiger le message avec l'assistant IA ({})	Write the message with the AI assistant ({})
+Supprimer cette copie	Remove this copy
+Transcrire	Transcribe
+Trop de copies isolées : supprimez-en quelques-unes	Too many isolated copies: remove a few
+Tâches du projet (nouveau terminal)	Project tasks (new terminal)
+Un nom court pour une commande, ajouté par NovaTerm à bash, zsh et PowerShell (pas fish ni cmd). Une ligne par alias : « nom = commande ». Un alias ne remplace jamais une commande qui existe déjà. Pris en compte dans les nouveaux onglets.	A short name for a command, added by NovaTerm to bash, zsh and PowerShell (not fish or cmd). One alias per line: “name = command”. An alias never replaces an existing command. Applies to new tabs.
+Voix	Voice
+fichier créé dans le dossier courant	file created in the current folder
+gemini-api, dans le terminal	gemini-api, in the terminal
+il y a {} h	{} h ago
+il y a {} min	{} min ago
+il y a {} s	{} s ago
+refusé	refused
+{} a terminé	{} has finished
+{} travaille dans une copie isolée (branche {})	{} is working in an isolated copy (branch {})
+« {} » est un fichier nouveau : il sera supprimé. Impossible de revenir en arrière.	“{}” is a new file: it will be deleted. This cannot be undone.
+« {} » reviendra à sa dernière version commitée. Vos modifications seront perdues.	“{}” will go back to its last committed version. Your changes will be lost.
+• Mode développeur, Changements : ✨ rédige le message de commit.	• Developer mode, Changes: ✨ writes the commit message.
+• Mode développeur, clic droit sur un fichier : expliquer le code, décrire une image, résumer un PDF ou un enregistrement, transcrire.	• Developer mode, right-click a file: explain code, describe an image, summarize a PDF or a recording, transcribe.
+• Palette (Ctrl+Maj+P) : tapez une question, puis « Demander à Gemini » ou « Image Gemini ».	• Palette (Ctrl+Shift+P): type a question, then “Ask Gemini” or “Gemini image”.
+• Paramètres → Terminal → Alias : « ask » pour poser une question, « gemini » pour gemini-api.	• Settings → Terminal → Aliases: “ask” to ask a question, “gemini” for gemini-api.
+↶ Annuler les modifications…	↶ Discard changes…
+↶ Annuler…	↶ Discard…
+⎇  Dans une copie isolée	⎇  In an isolated copy
+⚠ Lignes ignorées : nom en lettres, chiffres, « - » ou « _ » ; commande sans caractère spécial ($, ;, |, &, guillemets…).	⚠ Lines ignored: name made of letters, digits, “-” or “_”; command without special characters ($, ;, |, &, quotes…).
+⚠ Nécessite l'intégration shell (ci-dessous).	⚠ Requires shell integration (below).
+✓ Garder	✓ Keep
+✓ Garder (indexer)	✓ Keep (stage)
+✦ Demander à Gemini : {}	✦ Ask Gemini: {}
+✦ Gemini : décrire l'image	✦ Gemini: describe the image
+✦ Gemini : expliquer ce fichier	✦ Gemini: explain this file
+✦ Gemini : résumer l'enregistrement	✦ Gemini: summarize the recording
+✦ Gemini : résumer le document	✦ Gemini: summarize the document
+✦ Gemini : transcrire (Markdown)	✦ Gemini: transcribe (Markdown)
+✦ Image Gemini : {}	✦ Gemini image: {}

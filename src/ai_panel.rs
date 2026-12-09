@@ -46,7 +46,7 @@ impl AiPanel {
 
 impl NovaApp {
     /// L'assistant est-il activé ? Sinon, explique comment l'activer.
-    fn ai_ready(&mut self) -> bool {
+    pub(super) fn ai_ready(&mut self) -> bool {
         if self.config.ai_enabled {
             return true;
         }

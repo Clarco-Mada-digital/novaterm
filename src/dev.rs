@@ -68,6 +68,58 @@ type FileIndex = (PathBuf, Vec<(String, String)>);
 /// Arborescence aplatie en cache : ((racine, cachés, dossiers ouverts), date, lignes).
 type FlatCache = ((PathBuf, bool, usize), f64, Vec<(usize, FsEntry)>);
 
+/// Actions gemini-api proposées sur un fichier.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum GeminiAct {
+    /// Code ou texte : rôle, structure, points d'attention.
+    Explain,
+    /// Image, PDF, audio, vidéo : description / résumé.
+    Describe,
+    /// Audio ou vidéo → texte (fichier Markdown à côté).
+    Transcribe,
+}
+
+/// Genre de fichier pour les actions Gemini.
+fn media_kind(path: &Path) -> &'static str {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "heic" => "image",
+        "pdf" => "pdf",
+        "mp3" | "wav" | "m4a" | "ogg" | "flac" | "aac" | "opus" => "audio",
+        "mp4" | "mov" | "webm" | "mkv" | "avi" => "video",
+        _ => "text",
+    }
+}
+
+/// Commande gemini-api pour une action sur un fichier (prompt dans la langue de l'interface).
+fn gemini_command(act: GeminiAct, file: &Path, model: &str, cmd_shell: bool) -> Option<String> {
+    let name = file.file_name()?.to_string_lossy().to_string();
+    let q = |s: &str| shell_quote(s, cmd_shell);
+    let en = crate::i18n::is_english();
+    let m = q(model)?;
+    Some(match act {
+        GeminiAct::Explain => {
+            let ask = if en { "Explain this file: its purpose, its structure, and anything that deserves attention (bugs, risks)." } else { "Explique ce fichier : son rôle, sa structure, et ce qui mérite attention (bugs, risques)." };
+            format!("gemini-api analyze -m {m} -i {} {}", q(&name)?, q(ask)?)
+        }
+        GeminiAct::Describe => {
+            let ask = match (media_kind(file), en) {
+                ("pdf", true) => "Summarize this document: key points, figures and conclusions.",
+                ("pdf", false) => "Résume ce document : points clés, chiffres et conclusions.",
+                ("audio" | "video", true) => "Summarize this recording: topics, decisions and action items.",
+                ("audio" | "video", false) => "Résume cet enregistrement : sujets, décisions et actions à faire.",
+                (_, true) => "Describe this image precisely.",
+                (_, false) => "Décris précisément cette image.",
+            };
+            format!("gemini-api analyze -m {m} -i {} {}", q(&name)?, q(ask)?)
+        }
+        GeminiAct::Transcribe => {
+            let stem = file.file_stem()?.to_string_lossy().to_string();
+            format!("gemini-api transcribe -i {} --format md --out {}", q(&name)?, q(&format!("{stem}.transcript.md"))?)
+        }
+    })
+}
+
 #[derive(Clone)]
 struct FsEntry {
     path: PathBuf,
@@ -123,7 +175,17 @@ enum DevCmd {
     NewLocalTerminal(PathBuf),
     /// Choisir la machine des nouveaux terminaux ("" : cet ordinateur).
     UseMachine(String),
+    /// Rédiger le message de commit avec l'assistant IA.
+    AiCommitMsg(PathBuf),
+    /// Action gemini-api sur un fichier, dans un nouveau terminal.
+    Gemini(GeminiAct, PathBuf),
     LaunchAgent(PathBuf, AgentDef),
+    /// Lancer un agent dans une copie isolée du dépôt (git worktree).
+    LaunchAgentIsolated(PathBuf, AgentDef),
+    /// Nouveau terminal qui lance une commande : (dossier, commande, titre).
+    RunIn(PathBuf, String, String),
+    /// Supprimer une copie isolée (worktree) et sa branche si elle est fusionnée.
+    RemoveWorktree(PathBuf),
     HideAgent(String),
     PinSpace(PathBuf),
     UnpinSpace(PathBuf),
@@ -144,6 +206,10 @@ enum DevCmd {
     AddSpaceDialog,
     Settings,
     SelectChange(String),
+    /// Indexer (« garder ») ou retirer de l'index : (racine, chemin, indexer ?).
+    Stage(PathBuf, String, bool),
+    /// Annuler les modifications d'un fichier (après confirmation).
+    Discard(PathBuf, String, char),
     Commit,
     RefreshGit,
     Palette,
@@ -175,12 +241,20 @@ pub(super) struct DevState {
     // --- git ---
     git: Option<GitStatus>,
     git_rx: Option<Receiver<GitStatus>>,
-    git_at: f64,
+    pub(super) git_at: f64,
     selected_change: Option<String>,
     diff: Option<(String, Vec<DiffLine>)>,
     diff_rx: Option<Receiver<(String, Vec<DiffLine>)>>,
     commit_msg: String,
     commit_rx: Option<Receiver<Result<String, String>>>,
+    /// Message de commit en cours de rédaction par l'assistant IA.
+    commit_ai: Option<crate::ai::Job>,
+    /// `gemini-api` installé (cherché une fois).
+    gemini_api: Option<bool>,
+    /// Tâches du projet actif : (racine, date de lecture, tâches).
+    tasks: Option<(PathBuf, f64, Vec<crate::tasks::Task>)>,
+    /// Début de la période de travail de chaque agent (sortie continue).
+    agent_busy_since: HashMap<u64, std::time::Instant>,
     branch_cache: HashMap<PathBuf, (Option<String>, f64)>,
     // --- éditeur ---
     open_file: Option<OpenFile>,
@@ -229,6 +303,10 @@ impl DevState {
             diff_rx: None,
             commit_msg: String::new(),
             commit_rx: None,
+            commit_ai: None,
+            gemini_api: None,
+            agent_busy_since: HashMap::new(),
+            tasks: None,
             branch_cache: HashMap::new(),
             open_file: None,
             open_error: None,
@@ -702,6 +780,102 @@ pub(super) fn looks_secret(path: &str) -> bool {
         || matches!(name.as_str(), "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | ".npmrc" | ".pypirc" | ".netrc" | "credentials" | "credentials.json" | "secrets.json" | "service-account.json")
 }
 
+/// Nom de branche ou d'étiquette sans surprise pour git et pour le shell.
+fn safe_ref(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('-') && !s.contains("..") && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
+}
+
+/// Copie isolée du dépôt de `dir` pour un agent : `<projet>.worktrees/<agent>-<n>`
+/// à côté du projet, sur une nouvelle branche `novaterm/<agent>-<n>`.
+/// Les agents travaillent ainsi en parallèle sans se marcher dessus.
+pub(super) fn create_worktree(dir: &Path, agent: &str) -> Result<(PathBuf, String), String> {
+    let out = |args: &[&str], at: &Path| -> Result<String, String> {
+        let o = git_cmd(at).args(args).output().map_err(|_| t("git est introuvable").to_string())?;
+        if o.status.success() {
+            Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        } else {
+            Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+        }
+    };
+    let root = PathBuf::from(out(&["rev-parse", "--show-toplevel"], dir).map_err(|_| t("Ce dossier n'est pas un dépôt git").to_string())?);
+    out(&["rev-parse", "--verify", "-q", "HEAD"], &root).map_err(|_| t("Le dépôt n'a encore aucun commit").to_string())?;
+    let repo = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "projet".into());
+    let base = root.parent().unwrap_or(&root).join(format!("{repo}.worktrees"));
+    let tag: String = agent.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let tag = if tag.trim_matches('-').is_empty() { "agent".to_string() } else { tag.trim_matches('-').to_string() };
+    for n in 1..1000 {
+        let path = base.join(format!("{tag}-{n}"));
+        let branch = format!("novaterm/{tag}-{n}");
+        if path.exists() || out(&["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")], &root).is_ok() {
+            continue;
+        }
+        std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+        out(&["worktree", "add", "-q", "-b", &branch, &path.display().to_string()], &root)?;
+        return Ok((path, branch));
+    }
+    Err(t("Trop de copies isolées : supprimez-en quelques-unes").to_string())
+}
+
+/// Copie isolée (worktree) : (dépôt principal, branche). None pour un dépôt ordinaire.
+pub(super) fn worktree_info(root: &Path) -> Option<(PathBuf, String)> {
+    if !root.join(".git").is_file() {
+        return None;
+    }
+    let get = |args: &[&str]| git_cmd(root).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let common = PathBuf::from(get(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+    let main = common.parent()?.to_path_buf();
+    let branch = get(&["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| safe_ref(b))?;
+    Some((main, branch))
+}
+
+/// Supprime une copie isolée. git refuse si elle contient du travail non commité
+/// ou des fichiers nouveaux ; la branche n'est supprimée que si elle est fusionnée.
+pub(super) fn remove_worktree(root: &Path) -> Result<String, String> {
+    let (main, branch) = worktree_info(root).ok_or_else(|| t("Ce n'est pas une copie isolée").to_string())?;
+    let o = git_cmd(&main).args(["worktree", "remove", &root.display().to_string()]).output().map_err(|_| t("git est introuvable").to_string())?;
+    if !o.status.success() {
+        return Err(crate::i18n::tf("Copie non supprimée (travail non commité ?) : {}", &[&String::from_utf8_lossy(&o.stderr).trim()]));
+    }
+    let b = git_cmd(&main).args(["branch", "-d", &branch]).output();
+    Ok(if b.is_ok_and(|o| o.status.success()) {
+        crate::i18n::tf("Copie supprimée, branche {} aussi (déjà fusionnée)", &[&branch])
+    } else {
+        crate::i18n::tf("Copie supprimée ; branche {} gardée (pas encore fusionnée)", &[&branch])
+    })
+}
+
+/// Chemin relatif sûr (ni absolu, ni « .. ») : il vient de `git status`, mais on
+/// s'assure qu'une suppression reste dans le dépôt.
+pub(super) fn inside_repo(path: &str) -> bool {
+    let p = Path::new(path);
+    !path.is_empty() && p.is_relative() && p.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// Annule les modifications d'un fichier. Fichier nouveau : supprimé.
+pub(super) fn discard_change(root: &Path, path: &str, code: char) -> Result<(), String> {
+    if !inside_repo(path.trim_end_matches('/')) {
+        return Err(t("Chemin refusé").to_string());
+    }
+    let run = |args: &[&str]| -> Result<(), String> {
+        let o = git_cmd(root).args(args).output().map_err(|_| t("git est introuvable").to_string())?;
+        if o.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+        }
+    };
+    match code {
+        '?' => {
+            let abs = root.join(path.trim_end_matches('/'));
+            let meta = std::fs::symlink_metadata(&abs).map_err(|e| e.to_string())?;
+            if meta.is_dir() { std::fs::remove_dir_all(&abs) } else { std::fs::remove_file(&abs) }.map_err(|e| e.to_string())
+        }
+        'A' => run(&["rm", "-f", "-q", "--", path]),
+        'R' | 'C' | 'U' => Err(t("Renommage ou conflit : à régler dans le terminal (git)").to_string()),
+        _ => run(&["checkout", "HEAD", "--", path]),
+    }
+}
+
 fn spawn_commit(root: PathBuf, message: String, stage_all: bool) -> Receiver<Result<String, String>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -787,6 +961,7 @@ impl NovaApp {
                 self.dev.agents_rx = None;
             }
         }
+        self.dev_watch_agents();
         let missing = self.tabs.iter().any(|t| !self.dev.scanned.contains(&t.focused));
         if time - self.dev.last_scan < SCAN_EVERY && !missing {
             return;
@@ -827,6 +1002,54 @@ impl NovaApp {
         self.dev.pane_agent = agents;
         self.dev.pane_fg = fgs;
         self.dev.scanned = self.panes.keys().copied().collect();
+    }
+
+    /// Un agent qui travaillait (sortie continue) s'arrête : il a fini, ou attend
+    /// une réponse. Notification si on ne le regarde pas, pastille sur l'onglet.
+    fn dev_watch_agents(&mut self) {
+        const MIN_WORK: f32 = 8.0;
+        const QUIET: f32 = 3.0;
+        let focused_window = self.ctx.input(|i| i.focused);
+        let visible: Vec<u64> = self.tabs.get(self.active).map(|t| t.tree.leaves()).unwrap_or_default();
+        let mut done = Vec::new();
+        let agents: Vec<(u64, String)> = self.dev.pane_agent.iter().map(|(k, v)| (*k, v.clone())).collect();
+        self.dev.agent_busy_since.retain(|id, _| agents.iter().any(|(a, _)| a == id));
+        for (id, bin) in agents {
+            let Some(p) = self.panes.get(&id) else { continue };
+            let quiet = p.last_output.elapsed().as_secs_f32();
+            if quiet < 1.5 {
+                self.dev.agent_busy_since.entry(id).or_insert_with(|| p.last_output);
+            } else if quiet >= QUIET {
+                if let Some(since) = self.dev.agent_busy_since.remove(&id) {
+                    if p.last_output.duration_since(since).as_secs_f32() >= MIN_WORK {
+                        done.push((id, bin));
+                    }
+                }
+            }
+        }
+        for (id, bin) in done {
+            let seen = focused_window && visible.contains(&id);
+            if seen {
+                continue;
+            }
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.tree.contains(id)) {
+                tab.activity = Some(Some(true));
+            }
+            if !self.config.dev_agent_notify {
+                continue;
+            }
+            let name = self.agent_name(&bin);
+            let space = self.dev.pane_space.get(&id).map(|s| display_name(s)).unwrap_or_default();
+            let title = crate::i18n::tf("{} a terminé", &[&name]);
+            let body = crate::i18n::tf("Ou attend votre réponse — {}", &[&space]);
+            if !focused_window {
+                platform::notify(&title, &body);
+                if self.config.notify_sound {
+                    platform::play_sound();
+                }
+            }
+            self.toast(format!("{title} · {body}"));
+        }
     }
 
     /// Nom court d'un panneau : agent, programme en cours, sinon le shell.
@@ -901,6 +1124,7 @@ impl NovaApp {
 
     /// Lance l'indexation des fichiers du Space actif (pour la palette).
     pub(super) fn dev_index_files(&mut self) {
+        self.has_gemini_api();
         if !self.config.dev_mode || self.dev.file_index_rx.is_some() {
             return;
         }
@@ -951,7 +1175,19 @@ impl NovaApp {
                 out.push((PaletteItem::File(root.join(f)), format!("▤ {name}"), truncate(f, 48)));
             }
         }
+        if let Some((_, _, tasks)) = &self.dev.tasks {
+            for task in tasks.iter().filter(|t| t.name.to_lowercase().contains(&q) || t.command.contains(&q)).take(8) {
+                out.push((PaletteItem::Run(task.command.clone()), format!("▶ {}", task.name), task.command.clone()));
+            }
+        }
         out.push((PaletteItem::Run(query.trim().to_string()), crate::i18n::tf("›_ Lancer : {}", &[&truncate(query.trim(), 50)]), t("dans le terminal").to_string()));
+        if self.dev.gemini_api == Some(true) {
+            let cmd_shell = self.shell_is_cmd();
+            if let (Some(qq), Some(m)) = (shell_quote(query.trim(), cmd_shell), shell_quote(&self.gemini_model(), cmd_shell)) {
+                out.push((PaletteItem::Run(format!("gemini-api generate -m {m} {qq}")), crate::i18n::tf("✦ Demander à Gemini : {}", &[&truncate(query.trim(), 44)]), t("gemini-api, dans le terminal").to_string()));
+                out.push((PaletteItem::Run(format!("gemini-api image {qq}")), crate::i18n::tf("✦ Image Gemini : {}", &[&truncate(query.trim(), 44)]), t("fichier créé dans le dossier courant").to_string()));
+            }
+        }
         out
     }
 
@@ -1008,6 +1244,86 @@ impl NovaApp {
         }
     }
 
+    /// Modèle pour les commandes gemini-api : celui de l'assistant s'il utilise
+    /// gemini-api, sinon un modèle de l'offre gratuite.
+    pub(super) fn gemini_model(&self) -> String {
+        let m = self.config.ai_model.trim();
+        if self.config.ai_provider == crate::ai::Provider::GeminiCli && !m.is_empty() {
+            m.to_string()
+        } else {
+            crate::ai::Provider::GeminiCli.default_model().to_string()
+        }
+    }
+
+    pub(super) fn has_gemini_api(&mut self) -> bool {
+        *self.dev.gemini_api.get_or_insert_with(|| crate::ai::gemini_api_bin().is_some())
+    }
+
+    /// Message de commit rédigé par l'assistant IA (service choisi dans les paramètres).
+    fn dev_ai_commit(&mut self, root: PathBuf) {
+        if !self.ai_ready() {
+            return;
+        }
+        let run = |args: &[&str]| git_cmd(&root).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        let mut diff = run(&["diff", "--cached", "--no-color"]);
+        if diff.trim().is_empty() {
+            diff = run(&["diff", "HEAD", "--no-color"]);
+        }
+        if diff.trim().is_empty() {
+            // Seulement des fichiers nouveaux : leur liste suffit.
+            diff = run(&["status", "--short"]);
+        }
+        if diff.len() > 20_000 {
+            let cut = (20_000..diff.len()).find(|i| diff.is_char_boundary(*i)).unwrap_or(diff.len());
+            diff.truncate(cut);
+            diff.push_str("\n[…]\n");
+        }
+        if self.config.ai_confirm {
+            // L'utilisateur veut voir ce qui part : on passe par le panneau de l'assistant.
+            self.ai_open(crate::ai::Task::CommitMessage { diff });
+            return;
+        }
+        let diff = if self.config.ai_mask_secrets { crate::ai::mask_secrets(&diff).0 } else { diff };
+        let ep = crate::ai::Endpoint::new(self.config.ai_provider, &self.config.ai_base_url, &self.config.ai_model);
+        let ctx = crate::ai::Context { shell: String::new(), cwd: Some(root.display().to_string()) };
+        let system = crate::ai::system_prompt(&ctx, crate::i18n::is_english());
+        let msg = crate::ai::Message { role: crate::ai::Role::User, content: crate::ai::commit_message_request(&diff) };
+        let repaint = self.ctx.clone();
+        self.dev.commit_msg.clear();
+        self.dev.commit_ai = Some(crate::ai::start(ep, system, vec![msg], move || repaint.request_repaint()));
+    }
+
+    /// Reçoit le message de commit en cours de rédaction.
+    fn dev_poll_commit_ai(&mut self) {
+        let Some(job) = &self.dev.commit_ai else { return };
+        let mut done = None;
+        while let Ok(ev) = job.rx.try_recv() {
+            match ev {
+                crate::ai::Event::Chunk(c) => self.dev.commit_msg.push_str(&c),
+                crate::ai::Event::Done => done = Some(None),
+                crate::ai::Event::Error(e) => done = Some(Some(e)),
+            }
+        }
+        if let Some(err) = done {
+            self.dev.commit_ai = None;
+            self.dev.commit_msg = crate::ai::strip_fences(&self.dev.commit_msg);
+            if let Some(e) = err {
+                self.toast(e);
+            }
+        }
+    }
+
+    /// Relecture de git et des dossiers (après une modification).
+    pub(super) fn dev_refresh(&mut self) {
+        self.dev.git_at = -10.0;
+        self.dev.dir_cache.clear();
+        self.dev.flat_cache = None;
+    }
+
+    fn ask_discard(&mut self, root: PathBuf, path: String, code: char) {
+        self.ask_confirm(ConfirmKind::Discard(root, path, code), Vec::new());
+    }
+
     /// Nouveau terminal sur la machine choisie (ssh), sinon sur cet ordinateur.
     fn dev_new_terminal(&mut self, dir: PathBuf) {
         let m = self.config.ssh_current.clone();
@@ -1053,6 +1369,14 @@ impl NovaApp {
                     self.dev.diff = None;
                 }
                 DevCmd::NewTerminal(dir) => self.dev_new_terminal(dir),
+                DevCmd::AiCommitMsg(root) => self.dev_ai_commit(root),
+                DevCmd::Gemini(act, file) => {
+                    let dir = file.parent().map(PathBuf::from).unwrap_or_default();
+                    match gemini_command(act, &file, &self.gemini_model(), self.shell_is_cmd()) {
+                        Some(cmd) => self.dev_open_tab(dir, Some(&cmd), Some("✦ Gemini".into())),
+                        None => self.toast(t("Nom de fichier avec des caractères de contrôle : non inséré")),
+                    }
+                }
                 DevCmd::NewLocalTerminal(dir) => self.dev_open_tab(dir, None, None),
                 DevCmd::UseMachine(m) => {
                     if self.config.ssh_current != m {
@@ -1068,6 +1392,21 @@ impl NovaApp {
                     let name = a.name.clone();
                     self.dev_open_tab(dir, Some(&a.command), Some(name.clone()));
                     self.toast(crate::i18n::tf("{} lancé", &[&name]));
+                }
+                DevCmd::LaunchAgentIsolated(dir, a) => match create_worktree(&dir, &a.bin) {
+                    Ok((path, branch)) => {
+                        self.dev_open_tab(path, Some(&a.command), Some(format!("{} ⎇", a.name)));
+                        self.toast(crate::i18n::tf("{} travaille dans une copie isolée (branche {})", &[&a.name, &branch]));
+                    }
+                    Err(e) => self.toast(e),
+                },
+                DevCmd::RunIn(dir, cmd, title) => self.dev_open_tab(dir, Some(&cmd), Some(title)),
+                DevCmd::RemoveWorktree(root) => {
+                    match remove_worktree(&root) {
+                        Ok(msg) => self.toast(msg),
+                        Err(e) => self.toast(e),
+                    }
+                    self.dev_refresh();
                 }
                 DevCmd::HideAgent(bin) => {
                     if !self.config.dev_agents_hidden.contains(&bin) {
@@ -1159,6 +1498,16 @@ impl NovaApp {
                     self.settings_ui.page = settings::Page::Dev;
                     self.settings_open = true;
                 }
+                DevCmd::Stage(root, path, stage) => {
+                    let args: Vec<&str> = if stage { vec!["add", "-A", "--", &path] } else { vec!["reset", "-q", "--", &path] };
+                    match git_cmd(&root).args(&args).output() {
+                        Ok(o) if o.status.success() => {}
+                        Ok(o) => self.toast(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                        Err(_) => self.toast(t("git est introuvable")),
+                    }
+                    self.dev.git_at = -10.0;
+                }
+                DevCmd::Discard(root, path, code) => self.ask_discard(root, path, code),
                 DevCmd::SelectChange(path) => {
                     self.dev.selected_change = Some(path.clone());
                     if let Some(st) = &self.dev.git {
@@ -1255,6 +1604,7 @@ impl NovaApp {
 
     /// git : relance `status` régulièrement, récupère les résultats des fils.
     fn dev_poll_git(&mut self, time: f64, root: Option<&Path>) {
+        self.dev_poll_commit_ai();
         if let Some(rx) = &self.dev.git_rx {
             if let Ok(st) = rx.try_recv() {
                 // Le fichier sélectionné a disparu (commité, annulé) : on oublie son diff.
@@ -1469,6 +1819,30 @@ impl NovaApp {
                                         }
                                     });
                                 }
+                                if !agent_defs.is_empty() {
+                                    ui.menu_button(t("Lancer un agent dans une copie isolée"), |ui| {
+                                        for a in &agent_defs {
+                                            if ui.button(&a.name).on_hover_text(t("Nouvelle branche et nouveau dossier (git worktree) : l'agent ne touche pas à votre copie de travail")).clicked() {
+                                                cmds.push(DevCmd::LaunchAgentIsolated(path.clone(), a.clone()));
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    });
+                                }
+                                if let Some((main, branch)) = worktree_info(path) {
+                                    ui.separator();
+                                    ui.label(egui::RichText::new(crate::i18n::tf("Copie isolée · branche {}", &[&branch])).small().weak());
+                                    if ui.button(crate::i18n::tf("Fusionner dans {} (terminal)", &[&display_name(&main)])).on_hover_text(t("Ouvre un terminal dans le projet principal avec « git merge » : vous voyez tout, conflits compris")).clicked() {
+                                        cmds.push(DevCmd::RunIn(main.clone(), format!("git merge --no-ff {branch}"), t("Fusion").to_string()));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button(t("Supprimer cette copie")).on_hover_text(t("Refusé par git s'il reste du travail non commité ; la branche est gardée si elle n'est pas fusionnée")).clicked() {
+                                        cmds.push(DevCmd::RemoveWorktree(path.clone()));
+                                        cmds.push(DevCmd::UnpinSpace(path.clone()));
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                }
                                 if ui.button(t("Ouvrir le dossier")).clicked() {
                                     cmds.push(DevCmd::OpenFolder(path.clone()));
                                     ui.close_menu();
@@ -1623,6 +1997,32 @@ impl NovaApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if flat_button(ui, "⟳", fg).on_hover_text(t("Actualiser")).clicked() {
                             cmds.push(DevCmd::RefreshGit);
+                            self.dev.tasks = None;
+                        }
+                        if let Some(root) = space {
+                            let stale = self.dev.tasks.as_ref().is_none_or(|(r, at, _)| r != root || time - at > 10.0);
+                            if stale {
+                                self.dev.tasks = Some((root.to_path_buf(), time, crate::tasks::detect(root)));
+                            }
+                            let tasks = self.dev.tasks.as_ref().map(|t| t.2.clone()).unwrap_or_default();
+                            if !tasks.is_empty() {
+                                ui.menu_button(egui::RichText::new("▶").color(fg), |ui| {
+                                    ui.label(egui::RichText::new(t("Tâches du projet (nouveau terminal)")).small().weak());
+                                    let mut last = "";
+                                    for task in &tasks {
+                                        if task.source != last {
+                                            ui.label(egui::RichText::new(task.source).small().strong());
+                                            last = task.source;
+                                        }
+                                        if ui.button(format!("▶  {}", task.name)).on_hover_text(&task.command).clicked() {
+                                            cmds.push(DevCmd::RunIn(root.to_path_buf(), task.command.clone(), format!("▶ {}", task.name)));
+                                            ui.close_menu();
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text(t("Lancer une tâche du projet (test, build, dev…)"));
+                            }
                         }
                         if tab == RightTab::Files && self.dev.open_file.is_none() && self.dev.open_error.is_none() {
                             let eye = if self.config.dev_show_hidden { "◉" } else { "○" };
@@ -1664,6 +2064,7 @@ impl NovaApp {
     }
 
     fn render_files(&mut self, ui: &mut egui::Ui, time: f64, root: &Path, cmds: &mut Vec<DevCmd>) {
+        let gemini = self.has_gemini_api();
         let fg = rgb(self.theme.foreground);
         let dim = fg.gamma_multiply(0.55);
         let rows = self.dev.flatten(root, time, self.config.dev_show_hidden);
@@ -1732,6 +2133,22 @@ impl NovaApp {
                     if ui.button(t("Copier le chemin")).clicked() {
                         cmds.push(DevCmd::CopyPath(e.path.clone()));
                         ui.close_menu();
+                    }
+                    if !e.is_dir && gemini {
+                        ui.separator();
+                        let kind = media_kind(&e.path);
+                        let acts: &[(GeminiAct, &str)] = match kind {
+                            "text" => &[(GeminiAct::Explain, "✦ Gemini : expliquer ce fichier")],
+                            "image" => &[(GeminiAct::Describe, "✦ Gemini : décrire l'image")],
+                            "pdf" => &[(GeminiAct::Describe, "✦ Gemini : résumer le document")],
+                            _ => &[(GeminiAct::Describe, "✦ Gemini : résumer l'enregistrement"), (GeminiAct::Transcribe, "✦ Gemini : transcrire (Markdown)")],
+                        };
+                        for (act, label) in acts {
+                            if ui.button(t(label)).on_hover_text(t("Dans un nouveau terminal, avec gemini-api (le fichier est envoyé à Google)")).clicked() {
+                                cmds.push(DevCmd::Gemini(*act, e.path.clone()));
+                                ui.close_menu();
+                            }
+                        }
                     }
                     let dir = if e.is_dir { e.path.clone() } else { e.path.parent().map(PathBuf::from).unwrap_or_else(|| root.to_path_buf()) };
                     ui.separator();
@@ -2174,6 +2591,16 @@ impl NovaApp {
                         cmds.push(DevCmd::CopyPath(abs));
                         ui.close_menu();
                     }
+                    ui.separator();
+                    let (label, stage) = if c.staged { (t("Retirer de l'index"), false) } else { (t("✓ Garder (indexer)"), true) };
+                    if ui.button(label).clicked() {
+                        cmds.push(DevCmd::Stage(st.root.clone(), c.path.clone(), stage));
+                        ui.close_menu();
+                    }
+                    if ui.button(t("↶ Annuler les modifications…")).clicked() {
+                        cmds.push(DevCmd::Discard(st.root.clone(), c.path.clone(), c.code));
+                        ui.close_menu();
+                    }
                 });
             }
         });
@@ -2185,7 +2612,28 @@ impl NovaApp {
             }
         }
         if let Some((path, lines)) = &self.dev.diff {
-            ui.add(egui::Label::new(egui::RichText::new(path).small().monospace().color(dim)).truncate());
+            let change = st.changes.iter().position(|c| c.path == *path);
+            ui.horizontal(|ui| {
+                if let Some(i) = change {
+                    let c = &st.changes[i];
+                    // Fichier suivant de la liste : la revue s'enchaîne.
+                    let next = st.changes.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| st.changes.get(j))).map(|n| n.path.clone());
+                    if c.staged {
+                        if ui.small_button(t("Retirer de l'index")).on_hover_text("git reset").clicked() {
+                            cmds.push(DevCmd::Stage(st.root.clone(), c.path.clone(), false));
+                        }
+                    } else if ui.small_button(egui::RichText::new(t("✓ Garder")).color(green)).on_hover_text(t("Indexer ce fichier (git add) et passer au suivant")).clicked() {
+                        cmds.push(DevCmd::Stage(st.root.clone(), c.path.clone(), true));
+                        if let Some(n) = next.clone() {
+                            cmds.push(DevCmd::SelectChange(n));
+                        }
+                    }
+                    if ui.small_button(egui::RichText::new(t("↶ Annuler…")).color(red)).on_hover_text(t("Revenir à la dernière version commitée (demande confirmation)")).clicked() {
+                        cmds.push(DevCmd::Discard(st.root.clone(), c.path.clone(), c.code));
+                    }
+                }
+                ui.add(egui::Label::new(egui::RichText::new(path.as_str()).small().monospace().color(dim)).truncate());
+            });
             let diff_h = (ui.available_height() - commit_h).max(40.0);
             let row_h = 17.0;
             let add_bg = green.gamma_multiply(0.14);
@@ -2240,6 +2688,13 @@ impl NovaApp {
                 let label = if busy { t("Commit…") } else { t("Commit") };
                 if ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(&what).on_disabled_hover_text(t("Écrivez d'abord un message de commit")).clicked() {
                     cmds.push(DevCmd::Commit);
+                }
+                let writing = self.dev.commit_ai.is_some();
+                let ai_tip = crate::i18n::tf("Rédiger le message avec l'assistant IA ({})", &[&self.config.ai_provider.label()]);
+                if writing {
+                    ui.spinner();
+                } else if ui.add_enabled(!busy, egui::Button::new("✨")).on_hover_text(ai_tip).clicked() {
+                    cmds.push(DevCmd::AiCommitMsg(st.root.clone()));
                 }
                 ui.label(egui::RichText::new(&what).small().color(dim));
             });
@@ -2408,8 +2863,19 @@ fn agent_menu(ui: &mut egui::Ui, agents: &[AgentDef], dir: Option<&PathBuf>, cmd
             }
         });
     }
+    if let (false, Some(d)) = (agents.is_empty(), dir) {
+        ui.menu_button(t("⎇  Dans une copie isolée"), |ui| {
+            ui.label(egui::RichText::new(t("Nouvelle branche et nouveau dossier (git worktree) : plusieurs agents en parallèle sans conflit.")).small().weak());
+            for a in agents {
+                if ui.button(format!("✦  {}", a.name)).clicked() {
+                    cmds.push(DevCmd::LaunchAgentIsolated(d.clone(), a.clone()));
+                    ui.close_menu();
+                }
+            }
+        });
+    }
     ui.separator();
-    if ui.button(t("Ajouter un agent…")).on_hover_text(t("Paramètres → Fenêtre → Mode développeur")).clicked() {
+    if ui.button(t("Ajouter un agent…")).on_hover_text(t("Paramètres → Mode développeur")).clicked() {
         cmds.push(DevCmd::Settings);
         ui.close_menu();
     }
@@ -2615,6 +3081,71 @@ mod tests {
         }
         assert!(looks_secret(".env") && looks_secret("app/.env.local") && looks_secret("certs/server.key") && looks_secret("id_rsa"));
         assert!(!looks_secret(".env.example") && !looks_secret("src/main.rs") && !looks_secret("keys.rs"));
+    }
+
+    #[test]
+    fn discard() {
+        assert!(inside_repo("src/a.rs") && !inside_repo("../x") && !inside_repo("/etc/passwd") && !inside_repo("a/../../b") && !inside_repo(""));
+        let dir = std::env::temp_dir().join(format!("novaterm-discard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| assert!(git_cmd(&dir).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        std::fs::write(dir.join("a.txt"), "v1\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "init"]);
+        std::fs::write(dir.join("a.txt"), "v2\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "x").unwrap();
+        discard_change(&dir, "a.txt", 'M').unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "v1\n");
+        discard_change(&dir, "new.txt", '?').unwrap();
+        assert!(!dir.join("new.txt").exists());
+        assert!(discard_change(&dir, "../x", '?').is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn gemini_commands() {
+        let f = Path::new("/p/src/main.rs");
+        let c = gemini_command(GeminiAct::Explain, f, "gemini-4-hydrogen", false).unwrap();
+        assert!(c.starts_with("gemini-api analyze -m gemini-4-hydrogen -i main.rs '"), "{c}");
+        let c = gemini_command(GeminiAct::Transcribe, Path::new("/p/réunion du 3.m4a"), "m", false).unwrap();
+        assert!(c.contains("-i 'réunion du 3.m4a'") && c.contains("--out 'réunion du 3.transcript.md'"), "{c}");
+        assert!(gemini_command(GeminiAct::Explain, Path::new("/p/a\nb"), "m", false).is_none());
+        assert_eq!(media_kind(Path::new("x.PDF")), "pdf");
+    }
+
+    #[test]
+    fn worktrees() {
+        let dir = std::env::temp_dir().join(format!("novaterm-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("proj");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| assert!(git_cmd(&repo).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        assert!(create_worktree(&repo, "claude").is_err()); // aucun commit
+        std::fs::write(repo.join("a.txt"), "1").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "init"]);
+        let (wt, branch) = create_worktree(&repo, "claude").unwrap();
+        assert_eq!(branch, "novaterm/claude-1");
+        assert!(wt.ends_with("proj.worktrees/claude-1") && wt.join("a.txt").exists());
+        assert_eq!(create_worktree(&repo, "claude").unwrap().1, "novaterm/claude-2");
+        let (main, b) = worktree_info(&wt).unwrap();
+        assert_eq!((main.canonicalize().unwrap(), b.as_str()), (repo.canonicalize().unwrap(), "novaterm/claude-1"));
+        assert!(worktree_info(&repo).is_none());
+        // Travail non commité : git refuse de supprimer la copie.
+        std::fs::write(wt.join("b.txt"), "x").unwrap();
+        assert!(remove_worktree(&wt).is_err());
+        std::fs::remove_file(wt.join("b.txt")).unwrap();
+        assert!(remove_worktree(&wt).unwrap().contains("novaterm/claude-1"));
+        assert!(!wt.exists());
+        assert!(safe_ref("novaterm/claude-1") && !safe_ref("-x") && !safe_ref("a;b") && !safe_ref("a..b"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

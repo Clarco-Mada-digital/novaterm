@@ -200,6 +200,8 @@ pub struct SettingsInfo {
     pub tabs: usize,
     /// Le canal du contrôle par les agents est ouvert.
     pub agent_listening: bool,
+    /// Dernières actions des agents (texte, acceptée ?), la plus récente d'abord.
+    pub agent_log: Vec<(String, bool)>,
 }
 
 /// Demandes de la fenêtre de paramètres à l'application.
@@ -692,6 +694,43 @@ fn page_window(ui: &mut egui::Ui, config: &mut Config) {
     });
 }
 
+/// Ce que gemini-api apporte au quotidien, dans NovaTerm et en ligne de commande.
+fn gemini_api_guide(ui: &mut egui::Ui) {
+    card(ui, t("Au quotidien avec gemini-api"), |ui| {
+        ui.label(RichText::new(t("Dans NovaTerm")).strong());
+        for line in [
+            t("• Palette (Ctrl+Maj+P) : tapez une question, puis « Demander à Gemini » ou « Image Gemini »."),
+            t("• Mode développeur, clic droit sur un fichier : expliquer le code, décrire une image, résumer un PDF ou un enregistrement, transcrire."),
+            t("• Mode développeur, Changements : ✨ rédige le message de commit."),
+            t("• Paramètres → Terminal → Alias : « ask » pour poser une question, « gemini » pour gemini-api."),
+        ] {
+            ui.label(RichText::new(line).small());
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new(t("En ligne de commande")).strong());
+        let rows: [(&str, &str); 7] = [
+            (t("Question"), "gemini-api generate \"Comment trouver les gros fichiers ?\""),
+            (t("Expliquer une erreur"), "cat erreur.log | gemini-api generate --stdin \"Explique cette erreur\""),
+            (t("Document, image, vidéo"), "gemini-api analyze -i rapport.pdf \"Résume en 5 points\""),
+            (t("Transcrire"), "gemini-api transcribe -i reunion.m4a --format md"),
+            (t("Image"), "gemini-api image \"Icône minimaliste d'un terminal\" --out icone.png"),
+            (t("Voix"), "gemini-api tts \"Le build est terminé\" --out fin.wav"),
+            (t("Recherche approfondie"), "gemini-api agent run \"…\" --agent deep-research-preview-04-2026 --background"),
+        ];
+        egui::Grid::new("gemini_api_rows").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
+            for (what, cmd) in rows {
+                if ui.small_button(t("Copier")).clicked() {
+                    ui.ctx().copy_text(cmd.to_string());
+                }
+                ui.label(RichText::new(what).small().strong());
+                ui.add(egui::Label::new(RichText::new(cmd).monospace().small()).truncate());
+                ui.end_row();
+            }
+        });
+        hint(ui, t("Les fichiers et textes envoyés partent chez Google. L'offre gratuite limite certains modèles : gemini-4-hydrogen y fonctionne. Aide complète : « gemini-api --help »."));
+    });
+}
+
 /// Programme à donner aux agents pour `--mcp` : le binaire console sous Windows.
 fn agent_exe() -> String {
     let exe = crate::appimage::stable_exe().unwrap_or_else(|| PathBuf::from("novaterm"));
@@ -804,6 +843,8 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
         hint(ui, t("Si vous avez des modifications en cours, NovaTerm vous prévient au lieu d'écraser votre travail."));
     });
     card(ui, t("Spaces et agents"), |ui| {
+        ui.checkbox(&mut config.dev_agent_notify, t("Prévenir quand un agent a fini ou attend ma réponse"));
+        hint(ui, t("Notification du bureau si NovaTerm est en arrière-plan, pastille sur l'onglet sinon."));
         ui.label(RichText::new(t("Spaces ajoutés")).strong());
         if config.dev_spaces.is_empty() {
             hint(ui, t("Aucun : les Spaces viennent des dossiers de vos onglets. « + » dans la colonne pour en ajouter."));
@@ -895,6 +936,14 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
             ui.label(RichText::new(t("Autres (OpenCode, Cursor, Cline…) : configuration JSON")).small());
         });
         hint(ui, t("Collez la commande dans un terminal, puis relancez l'agent. Il demandera à NovaTerm ce qu'il veut faire, selon le niveau choisi ci-dessus."));
+        if !info.agent_log.is_empty() {
+            egui::CollapsingHeader::new(crate::i18n::tf("Journal des actions des agents ({})", &[&info.agent_log.len()])).id_salt("agent_log").show(ui, |ui| {
+                for (line, ok) in &info.agent_log {
+                    let color = if *ok { ui.visuals().text_color() } else { Color32::from_rgb(220, 120, 110) };
+                    ui.add(egui::Label::new(RichText::new(line).small().monospace().color(color)).wrap());
+                }
+            });
+        }
     });
     card(ui, t("Machines (ssh)"), |ui| {
         hint(ui, t("Vos serveurs, VPS ou autres ordinateurs. Choisissez la machine en bas de la colonne de gauche : les nouveaux terminaux s'y ouvrent par ssh, avec vos clés et votre configuration ssh."));
@@ -1003,6 +1052,31 @@ fn page_cursor(ui: &mut egui::Ui, config: &mut Config) {
 }
 
 fn page_terminal(ui: &mut egui::Ui, config: &mut Config) {
+    card(ui, t("Alias (raccourcis de commandes)"), |ui| {
+        hint(ui, t("Un nom court pour une commande, ajouté par NovaTerm à bash, zsh et PowerShell (pas fish ni cmd). Une ligne par alias : « nom = commande ». Un alias ne remplace jamais une commande qui existe déjà. Pris en compte dans les nouveaux onglets."));
+        ui.add(egui::TextEdit::multiline(&mut config.shell_aliases).font(egui::TextStyle::Monospace).desired_rows(3).desired_width(f32::INFINITY).hint_text("gemini = gemini-api"));
+        let valid = crate::shell::parse_aliases(&config.shell_aliases);
+        let lines = config.shell_aliases.lines().filter(|l| !l.trim().is_empty()).count();
+        if lines > valid.len() {
+            ui.label(RichText::new(t("⚠ Lignes ignorées : nom en lettres, chiffres, « - » ou « _ » ; commande sans caractère spécial ($, ;, |, &, guillemets…).")).small().color(Color32::from_rgb(230, 180, 80)));
+        }
+        if !config.shell_integration {
+            ui.label(RichText::new(t("⚠ Nécessite l'intégration shell (ci-dessous).")).small().color(Color32::from_rgb(230, 180, 80)));
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(t("Ajouter :")).small());
+            for (name, cmd) in [("gemini", "gemini-api"), ("ask", "gemini-api generate")] {
+                let exists = valid.iter().any(|(n, _)| n == name);
+                if ui.add_enabled(!exists, egui::Button::new(RichText::new(format!("{name} → {cmd}")).monospace().small())).clicked() {
+                    if !config.shell_aliases.is_empty() && !config.shell_aliases.ends_with('\n') {
+                        config.shell_aliases.push('\n');
+                    }
+                    config.shell_aliases.push_str(&format!("{name} = {cmd}\n"));
+                }
+            }
+        });
+        hint(ui, t("Exemples : « gemini image \"un chat\" », « ask \"comment lister les ports ouverts ?\" »."));
+    });
     card(ui, t("Shell"), |ui| {
         ui.horizontal(|ui| {
             ui.label(t("Programme"));
@@ -1322,6 +1396,7 @@ fn page_ai(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, bindings
                 }
                 hint(ui, t("NovaTerm utilise la connexion de gemini-api : aucune clé n'est stockée ici. Pour vous connecter : « gemini-api auth login » dans un terminal. Modèle vide : celui par défaut de gemini-api."));
             });
+            gemini_api_guide(ui);
         } else {
         card(ui, t("Clé d'API"), |ui| {
             let (_, source) = ai::key_for(p);

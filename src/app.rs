@@ -237,6 +237,8 @@ enum ConfirmKind {
     /// Configuration importée qui changerait le shell lancé dans les onglets.
     /// C'est une exécution de programme : elle ne doit jamais être silencieuse.
     ImportConfig(Box<Config>),
+    /// Annuler les modifications d'un fichier (mode développeur) : (racine, chemin, code git).
+    Discard(PathBuf, String, char),
 }
 
 struct Confirm {
@@ -1398,6 +1400,15 @@ impl NovaApp {
                 crate::i18n::tf("Il contient du texte venu du presse-papiers ou de la sélection :\n\n{}", &[&Self::one_line(cmd, 200)]),
                 t("Exécuter"),
             ),
+            ConfirmKind::Discard(_, path, code) => (
+                "Annuler les modifications ?",
+                if *code == '?' {
+                    crate::i18n::tf("« {} » est un fichier nouveau : il sera supprimé. Impossible de revenir en arrière.", &[path])
+                } else {
+                    crate::i18n::tf("« {} » reviendra à sa dernière version commitée. Vos modifications seront perdues.", &[path])
+                },
+                t("Annuler les modifications"),
+            ),
             ConfirmKind::ImportConfig(c) => (
                 "Importer cette configuration ?",
                 crate::i18n::tf(
@@ -1461,6 +1472,13 @@ impl NovaApp {
             ConfirmKind::Paste(text) => self.paste_text(&text),
             ConfirmKind::RunSnippet(id, cmd) => self.insert_command(id, &cmd, true),
             ConfirmKind::ImportConfig(c) => self.apply_imported_config(*c),
+            ConfirmKind::Discard(root, path, code) => {
+                match dev::discard_change(&root, &path, code) {
+                    Ok(()) => self.toast(crate::i18n::tf("Modifications annulées : {}", &[&path])),
+                    Err(e) => self.toast(e),
+                }
+                self.dev_refresh();
+            }
         }
     }
 
@@ -1470,6 +1488,8 @@ impl NovaApp {
         // Un fichier importé ne donne jamais la main aux agents : ce réglage reste le vôtre.
         config.agent_control = self.config.agent_control;
         config.agent_control_all = self.config.agent_control_all;
+        // Ni les alias : ils sont tapés dans chaque nouveau shell.
+        config.shell_aliases = self.config.shell_aliases.clone();
         self.config = config;
         self.config_dirty = true;
         self.toast(t("Configuration importée"));
@@ -5310,6 +5330,7 @@ impl eframe::App for NovaApp {
                     },
                     tabs: self.tabs.len(),
                     agent_listening: self.agent_ctl.listening(),
+                    agent_log: self.agent_ctl.log_lines(),
                 }
             };
             settings::show(

@@ -200,7 +200,7 @@ impl Pane {
         let custom = config.shell.trim();
         let mut words = platform::split_args(custom);
         let shell_path = if words.is_empty() { platform::default_shell() } else { words.remove(0) };
-        let launch = shell::launch_for(&shell_path, config.shell_integration, config.suggestions);
+        let launch = shell::launch_for(&shell_path, config.shell_integration, config.suggestions, &config.shell_aliases);
         let mut cmd = if launch.has_args() {
             // Arguments de l'intégration *autour* de ceux de l'utilisateur.
             let mut c = CommandBuilder::new(&shell_path);

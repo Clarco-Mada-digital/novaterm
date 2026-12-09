@@ -30,6 +30,7 @@ mod quake;
 mod render;
 mod session;
 mod ssh;
+mod tasks;
 mod settings;
 mod shell;
 mod stream;
