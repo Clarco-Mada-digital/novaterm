@@ -1278,9 +1278,11 @@ fn page_ai(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, bindings
                     }
                 });
                 ui.end_row();
-                ui.label(t("Adresse"));
-                ui.add(egui::TextEdit::singleline(&mut config.ai_base_url).hint_text(p.default_base()).desired_width(320.0));
-                ui.end_row();
+                if p != Provider::GeminiCli {
+                    ui.label(t("Adresse"));
+                    ui.add(egui::TextEdit::singleline(&mut config.ai_base_url).hint_text(p.default_base()).desired_width(320.0));
+                    ui.end_row();
+                }
             });
             if let Some(rx) = &s.models_rx {
                 if let Ok(r) = rx.try_recv() {
@@ -1308,6 +1310,19 @@ fn page_ai(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, bindings
         });
 
         let p = config.ai_provider;
+        if p == Provider::GeminiCli {
+            card(ui, t("Connexion"), |ui| {
+                match ai::gemini_api_bin() {
+                    Some(path) => {
+                        ui.label(RichText::new(crate::i18n::tf("✔ gemini-api trouvé : {}", &[&path.display()])).color(Color32::from_rgb(110, 190, 120)));
+                    }
+                    None => {
+                        ui.label(RichText::new(t("✖ gemini-api est introuvable sur cet ordinateur")).color(Color32::from_rgb(220, 120, 110)));
+                    }
+                }
+                hint(ui, t("NovaTerm utilise la connexion de gemini-api : aucune clé n'est stockée ici. Pour vous connecter : « gemini-api auth login » dans un terminal. Modèle vide : celui par défaut de gemini-api."));
+            });
+        } else {
         card(ui, t("Clé d'API"), |ui| {
             let (_, source) = ai::key_for(p);
             match source {
@@ -1343,6 +1358,7 @@ fn page_ai(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, bindings
             }
             hint(ui, t("La clé n'est jamais écrite dans config.toml ni affichée ; elle est transmise à curl par un canal privé, pas dans la ligne de commande."));
         });
+        }
 
         card(ui, t("Essai"), |ui| {
             ui.horizontal(|ui| {

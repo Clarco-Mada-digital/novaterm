@@ -938,3 +938,12 @@ Vos serveurs, VPS ou autres ordinateurs. Choisissez la machine en bas de la colo
 À côté de l'agent	Next to the agent
 Échec du lancement du shell	Failed to start the shell
 ⚠ Un agent pourra lancer n'importe quelle commande sans vous demander.	⚠ An agent will be able to run any command without asking you.
+Connexion	Connection
+Gemini via gemini-api (sans clé dans NovaTerm)	Gemini via gemini-api (no key in NovaTerm)
+NovaTerm utilise la connexion de gemini-api : aucune clé n'est stockée ici. Pour vous connecter : « gemini-api auth login » dans un terminal. Modèle vide : celui par défaut de gemini-api.	NovaTerm uses gemini-api's own sign-in: no key is stored here. To sign in: “gemini-api auth login” in a terminal. Empty model: gemini-api's default.
+gemini-api est introuvable : installez-le, puis « gemini-api auth login »	gemini-api not found: install it, then run “gemini-api auth login”
+gemini-api n'est pas connecté : lancez « gemini-api auth login » dans un terminal	gemini-api is not signed in: run “gemini-api auth login” in a terminal
+✔ gemini-api trouvé : {}	✔ gemini-api found: {}
+✖ gemini-api est introuvable sur cet ordinateur	✖ gemini-api was not found on this computer
+ — essayez le modèle gratuit « {} » (Paramètres → Assistant IA → Modèle)	 — try the free model “{}” (Settings → AI assistant → Model)
+échec	failed

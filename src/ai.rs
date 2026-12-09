@@ -33,10 +33,13 @@ pub enum Provider {
     OpenRouter,
     /// Tout serveur compatible OpenAI (LM Studio, llama.cpp, vLLM, LocalAI…).
     Custom,
+    /// Programme `gemini-api` déjà installé et connecté : NovaTerm ne gère aucune clé.
+    GeminiCli,
 }
 
-pub const PROVIDERS: [Provider; 8] = [
+pub const PROVIDERS: [Provider; 9] = [
     Provider::Ollama,
+    Provider::GeminiCli,
     Provider::OpenAi,
     Provider::Anthropic,
     Provider::Gemini,
@@ -57,6 +60,7 @@ impl Provider {
             Provider::Groq => "Groq",
             Provider::OpenRouter => "OpenRouter",
             Provider::Custom => t("Autre serveur compatible OpenAI"),
+            Provider::GeminiCli => t("Gemini via gemini-api (sans clé dans NovaTerm)"),
         }
     }
 
@@ -71,6 +75,7 @@ impl Provider {
             Provider::Groq => "groq",
             Provider::OpenRouter => "openrouter",
             Provider::Custom => "custom",
+            Provider::GeminiCli => "gemini-api",
         }
     }
 
@@ -84,6 +89,7 @@ impl Provider {
             Provider::Groq => "https://api.groq.com/openai/v1",
             Provider::OpenRouter => "https://openrouter.ai/api/v1",
             Provider::Custom => "http://localhost:1234/v1",
+            Provider::GeminiCli => "",
         }
     }
 
@@ -98,6 +104,8 @@ impl Provider {
             Provider::Groq => "llama-3.3-70b-versatile",
             Provider::OpenRouter => "openrouter/auto",
             Provider::Custom => "",
+            // Celui de gemini-api (modifiable ; « Lister les modèles » donne les autres).
+            Provider::GeminiCli => "",
         }
     }
 
@@ -112,11 +120,12 @@ impl Provider {
             Provider::Groq => "GROQ_API_KEY",
             Provider::OpenRouter => "OPENROUTER_API_KEY",
             Provider::Custom => "OPENAI_API_KEY",
+            Provider::GeminiCli => "GEMINI_API_KEY",
         }
     }
 
     pub fn needs_key(self) -> bool {
-        !matches!(self, Provider::Ollama | Provider::Custom)
+        !matches!(self, Provider::Ollama | Provider::Custom | Provider::GeminiCli)
     }
 
     /// Page où obtenir une clé.
@@ -129,7 +138,7 @@ impl Provider {
             Provider::Groq => Some("https://console.groq.com/keys"),
             Provider::OpenRouter => Some("https://openrouter.ai/keys"),
             Provider::Ollama => Some("https://ollama.com/download"),
-            Provider::Custom => None,
+            Provider::Custom | Provider::GeminiCli => None,
         }
     }
 }
@@ -418,6 +427,9 @@ pub fn start(ep: Endpoint, system: String, msgs: Vec<Message>, repaint: impl Fn(
             let _ = tx.send(e);
             repaint();
         };
+        if ep.provider == Provider::GeminiCli {
+            return run_gemini_api(&ep, &system, &msgs, &tx, &child_slot, &cancelled, &repaint);
+        }
         if ep.provider.needs_key() && ep.key.is_none() {
             send(&tx, Event::Error(crate::i18n::tf("Aucune clé d'API pour {} : ajoutez-la dans Paramètres → Assistant IA (ou variable {}).", &[&ep.provider.label(), &ep.provider.env_var()])));
             return;
@@ -496,8 +508,149 @@ pub fn start(ep: Endpoint, system: String, msgs: Vec<Message>, repaint: impl Fn(
     job
 }
 
+// ---------------------------------------------------------------- gemini-api
+
+/// Programme `gemini-api` : dans le PATH, sinon dans ~/.local/bin (NovaTerm lancé
+/// depuis le menu du bureau n'a pas toujours ce dossier dans son PATH).
+pub fn gemini_api_bin() -> Option<PathBuf> {
+    crate::platform::which("gemini-api").or_else(|| {
+        let p = dirs::home_dir()?.join(".local").join("bin").join(if cfg!(windows) { "gemini-api.exe" } else { "gemini-api" });
+        p.is_file().then_some(p)
+    })
+}
+
+fn gemini_api_cmd() -> Result<Command, String> {
+    let bin = gemini_api_bin().ok_or_else(|| t("gemini-api est introuvable : installez-le, puis « gemini-api auth login »").to_string())?;
+    let mut cmd = Command::new(bin);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    Ok(cmd)
+}
+
+/// Conversation entière en un seul texte (passé par l'entrée standard : rien
+/// n'apparaît dans la liste des processus).
+fn gemini_api_prompt(system: &str, msgs: &[Message]) -> String {
+    let mut out = format!("<instructions>\n{system}\n</instructions>\n\n");
+    let last = msgs.len().saturating_sub(1);
+    for (i, m) in msgs.iter().enumerate() {
+        if i == last && m.role == Role::User {
+            out.push_str(&format!("<question>\n{}\n</question>\n", m.content));
+        } else {
+            let who = if m.role == Role::User { "user" } else { "assistant" };
+            out.push_str(&format!("<{who}>\n{}\n</{who}>\n", m.content));
+        }
+    }
+    out
+}
+
+fn gemini_api_error(code: Option<i32>, stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let first: String = lines.first().copied().unwrap_or("").chars().take(300).collect();
+    // gemini-api propose parfois un modèle gratuit : « … gemini-api generate -m <modèle> … ».
+    let free = lines.iter().find(|l| l.contains("Free Tier model")).and_then(|l| l.split_whitespace().skip_while(|w| *w != "-m").nth(1));
+    let mut msg = match code {
+        Some(3) => format!("{} ({first})", t("gemini-api n'est pas connecté : lancez « gemini-api auth login » dans un terminal")),
+        _ => format!("gemini-api : {}", if first.is_empty() { t("échec") } else { &first }),
+    };
+    if let Some(m) = free {
+        msg.push_str(&crate::i18n::tf(" — essayez le modèle gratuit « {} » (Paramètres → Assistant IA → Modèle)", &[&m]));
+    }
+    msg
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_gemini_api(
+    ep: &Endpoint,
+    system: &str,
+    msgs: &[Message],
+    tx: &Sender<Event>,
+    child_slot: &Arc<Mutex<Option<Child>>>,
+    cancelled: &Arc<AtomicBool>,
+    repaint: &(impl Fn() + Send + 'static),
+) {
+    let send = |e: Event| {
+        let _ = tx.send(e);
+        repaint();
+    };
+    let mut cmd = match gemini_api_cmd() {
+        Ok(c) => c,
+        Err(e) => return send(Event::Error(e)),
+    };
+    cmd.args(["generate", "--stdin"]);
+    if !ep.model.trim().is_empty() {
+        cmd.args(["--model", ep.model.trim()]);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return send(Event::Error(format!("gemini-api : {e}"))),
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(gemini_api_prompt(system, msgs).as_bytes());
+    }
+    let stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    *child_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+    if let Some(mut out) = stdout {
+        // Texte envoyé au fil de l'eau ; un caractère coupé entre deux lectures attend la suivante.
+        let mut buf = [0u8; 4096];
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                break;
+            }
+            match out.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    pending.extend_from_slice(&buf[..n]);
+                    let valid = match std::str::from_utf8(&pending) {
+                        Ok(_) => pending.len(),
+                        Err(e) => e.valid_up_to(),
+                    };
+                    if valid > 0 {
+                        let text = String::from_utf8_lossy(&pending[..valid]).to_string();
+                        pending.drain(..valid);
+                        send(Event::Chunk(text));
+                    }
+                }
+            }
+        }
+    }
+    let child = child_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let code = child.and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
+    if cancelled.load(Ordering::Relaxed) {
+        return;
+    }
+    if code == Some(0) {
+        send(Event::Done);
+    } else {
+        let mut err = String::new();
+        if let Some(e) = stderr.as_mut() {
+            let _ = e.read_to_string(&mut err);
+        }
+        send(Event::Error(gemini_api_error(code, &err)));
+    }
+}
+
+fn gemini_api_models() -> Result<Vec<String>, String> {
+    let mut cmd = gemini_api_cmd()?;
+    cmd.args(["models", "--output-format", "json"]).stdin(Stdio::null());
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(gemini_api_error(out.status.code(), &String::from_utf8_lossy(&out.stderr)));
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    Ok(v.as_array().into_iter().flatten().filter_map(|m| m.get("value").and_then(|x| x.as_str()).map(String::from)).collect())
+}
+
 /// Liste des modèles proposés par le service (bloquant : à appeler hors interface).
 pub fn list_models(ep: &Endpoint) -> Result<Vec<String>, String> {
+    if ep.provider == Provider::GeminiCli {
+        return gemini_api_models();
+    }
     let child = spawn_curl(&curl_config(ep, &format!("{}/models", ep.base), None), false, 20)?;
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -930,6 +1083,34 @@ pub fn staged_diff(cwd: &std::path::Path, max_chars: usize) -> Result<String, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Appel réel (réseau, compte gemini-api) : `cargo test gemini_api_live -- --ignored`.
+    #[test]
+    #[ignore]
+    fn gemini_api_live() {
+        let ep = Endpoint::new(Provider::GeminiCli, "", &std::env::var("GEMINI_MODEL").unwrap_or_default());
+        let job = start(ep, "Answer in one short sentence.".into(), vec![Message { role: Role::User, content: "Say hello.".into() }], || {});
+        let mut text = String::new();
+        loop {
+            match job.rx.recv_timeout(std::time::Duration::from_secs(90)).expect("pas de réponse") {
+                Event::Chunk(c) => text.push_str(&c),
+                Event::Done => break,
+                Event::Error(e) => panic!("{e}"),
+            }
+        }
+        assert!(!text.trim().is_empty());
+        eprintln!("réponse : {text}");
+    }
+
+    #[test]
+    fn gemini_api_messages() {
+        let err = "Error (rate_limit_error): Rate limit exceeded\nHTTP status: 429\nFix:\n  - Or try a Free Tier model: gemini-api generate -m gemini-4-hydrogen \"Hello\"\n";
+        let m = gemini_api_error(Some(1), err);
+        assert!(m.contains("Rate limit exceeded") && m.contains("gemini-4-hydrogen"), "{m}");
+        assert!(gemini_api_error(Some(3), "").contains("auth login"));
+        let p = gemini_api_prompt("Sois bref.", &[Message { role: Role::User, content: "a".into() }, Message { role: Role::Assistant, content: "b".into() }, Message { role: Role::User, content: "c".into() }]);
+        assert!(p.contains("<instructions>\nSois bref.") && p.contains("<assistant>\nb") && p.ends_with("<question>\nc\n</question>\n"));
+    }
 
     #[test]
     fn masks_common_secrets() {

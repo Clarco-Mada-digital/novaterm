@@ -38,6 +38,7 @@ const KNOWN_AGENTS: &[(&str, &str)] = &[
     ("codex", "Codex"),
     ("opencode", "OpenCode"),
     ("gemini", "Gemini CLI"),
+    ("agy", "Antigravity"),
     ("copilot", "GitHub Copilot"),
     ("cursor-agent", "Cursor Agent"),
     ("aider", "Aider"),
