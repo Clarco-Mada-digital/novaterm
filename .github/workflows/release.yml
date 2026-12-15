@@ -33,7 +33,7 @@ jobs:
   check:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.tag || github.ref }}
       - name: Le tag correspond à la version de Cargo.toml
@@ -54,7 +54,7 @@ jobs:
         os: [ubuntu-22.04, ubuntu-22.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
@@ -68,7 +68,7 @@ jobs:
         run: cargo test --release
       - name: Paquets (.deb, .AppImage, .tar.gz, .rpm)
         run: ./packaging/build-linux.sh all
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: novaterm-${{ matrix.os }}
           path: dist/*
@@ -77,7 +77,7 @@ jobs:
     needs: check
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
@@ -87,7 +87,7 @@ jobs:
       - name: Paquets (.zip portable, installateur .exe)
         shell: pwsh
         run: ./packaging/build-windows.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: novaterm-windows
           path: dist/*
@@ -96,7 +96,7 @@ jobs:
     needs: check
     runs-on: macos-latest # Apple Silicon ; le binaire produit est universel (Intel + ARM)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
@@ -105,7 +105,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Paquet universel Intel + Apple Silicon (.app dans un .dmg)
         run: ./packaging/build-macos.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: novaterm-macos
           path: dist/*
@@ -118,7 +118,7 @@ jobs:
     env:
       MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: Notes de version (message du tag)
@@ -126,7 +126,7 @@ jobs:
           git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
           git tag -l --format='%(contents)' "$TAG" > notes.md
           cat notes.md
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true
@@ -147,7 +147,7 @@ jobs:
             -m dist/SHA256SUMS.txt -x dist/SHA256SUMS.txt.minisig
           shred -u "$RUNNER_TEMP/minisign.key" 2>/dev/null || rm -f "$RUNNER_TEMP/minisign.key"
           cat dist/SHA256SUMS.txt.minisig
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.TAG }}
           name: NovaTerm ${{ env.TAG }}

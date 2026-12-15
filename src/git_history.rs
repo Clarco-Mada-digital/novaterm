@@ -658,14 +658,14 @@ impl NovaApp {
                                     for (j, l) in row.before.iter().enumerate() {
                                         let Some(l) = l else { continue };
                                         let col = if Some(*l) == me { row.col } else { j };
-                                        let s = Stroke::new(1.6, lane_color(&theme, j));
+                                        let s = Stroke::new(1.6_f32, lane_color(&theme, j));
                                         curve(&clip, Pos2::new(x(j), rect.top()), Pos2::new(x(col), cy), s);
                                     }
                                     // Moitié basse : voies qui repartent (depuis ce commit ou qui passent).
                                     for (j, l) in row.after.iter().enumerate() {
                                         let Some(l) = l else { continue };
                                         let passing = row.before.get(j) == Some(&Some(*l)) && Some(*l) != me;
-                                        let s = Stroke::new(1.6, lane_color(&theme, j));
+                                        let s = Stroke::new(1.6_f32, lane_color(&theme, j));
                                         if passing {
                                             curve(&clip, Pos2::new(x(j), cy), Pos2::new(x(j), rect.bottom()), s);
                                         }
@@ -677,11 +677,11 @@ impl NovaApp {
                                     let node = Pos2::new(x(row.col), cy);
                                     if d.graph.head.as_ref() == Some(&c.hash) {
                                         clip.circle_filled(node, 6.0, rgb(theme.background));
-                                        clip.circle_stroke(node, 6.0, Stroke::new(2.0, col_color));
+                                        clip.circle_stroke(node, 6.0, Stroke::new(2.0_f32, col_color));
                                         clip.circle_filled(node, 3.0, col_color);
                                     } else if c.parents.len() > 1 {
                                         clip.circle_filled(node, 4.5, rgb(theme.background));
-                                        clip.circle_stroke(node, 4.5, Stroke::new(1.8, col_color));
+                                        clip.circle_stroke(node, 4.5, Stroke::new(1.8_f32, col_color));
                                     } else {
                                         clip.circle_filled(node, 4.5, col_color);
                                     }
@@ -974,6 +974,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str]| assert!(git_cmd(&dir).args(args).output().unwrap().status.success(), "{args:?}");
         git(&["init", "-q", "-b", "main"]);
+        git(&["config", "core.autocrlf", "false"]); // Windows : pas de CRLF
         git(&["config", "user.email", "t@t"]);
         git(&["config", "user.name", "T"]);
         std::fs::write(dir.join("a"), "1\n").unwrap();

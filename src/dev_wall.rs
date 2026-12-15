@@ -94,7 +94,7 @@ impl NovaApp {
                     let question = self.dev.agent_wait.get(id).and_then(|(_, q)| q.clone()).filter(|_| !busy);
                     let border = if question.is_some() { ask } else if busy { accent } else { fg.gamma_multiply(0.15) };
                     let painter = ui.painter_at(rect);
-                    painter.rect(rect, 8.0, bg, Stroke::new(if resp.hovered() { 2.0 } else { 1.2 }, border), egui::StrokeKind::Inside);
+                    painter.rect(rect, 8.0, bg, Stroke::new(if resp.hovered() { 2.0 } else { 1.2_f32 }, border), egui::StrokeKind::Inside);
                     // En-tête : nom, Space, état.
                     let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 26.0));
                     painter.rect_filled(head, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, border.gamma_multiply(0.18));

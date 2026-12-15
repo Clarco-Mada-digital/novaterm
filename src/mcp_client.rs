@@ -48,7 +48,7 @@ fn candidates() -> Vec<PathBuf> {
             .filter(|e| e.file_name().to_string_lossy().starts_with("mcp-"))
             .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
             .collect();
-        others.sort_by(|a, b| b.0.cmp(&a.0));
+        others.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (_, p) in others {
             if !out.contains(&p) {
                 out.push(p);

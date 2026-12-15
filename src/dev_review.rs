@@ -394,6 +394,7 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let git = |at: &Path, args: &[&str]| assert!(git_cmd(at).args(args).output().unwrap().status.success(), "{args:?}");
         git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]); // Windows : pas de CRLF
         git(&repo, &["config", "user.email", "t@t"]);
         git(&repo, &["config", "user.name", "t"]);
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();

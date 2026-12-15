@@ -817,7 +817,7 @@ fn graph_button(ui: &mut egui::Ui, fg: Color32) -> egui::Response {
         ui.painter().rect_filled(rect, 4.0, fg.gamma_multiply(0.08));
     }
     let p = ui.painter();
-    let s = Stroke::new(1.4, col);
+    let s = Stroke::new(1.4_f32, col);
     let (x0, x1) = (rect.left() + 7.0, rect.left() + 13.5);
     let (y0, y1, y2) = (rect.top() + 4.5, rect.center().y, rect.bottom() - 4.5);
     p.line_segment([Pos2::new(x0, y0), Pos2::new(x0, y2)], s);
@@ -884,7 +884,7 @@ fn wall_button(ui: &mut egui::Ui, fg: Color32) -> egui::Response {
     let h = r.width() / 2.0 - 1.0;
     for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
         let min = r.min + Vec2::new(dx * (h + 2.0), dy * (h + 2.0));
-        ui.painter().rect_stroke(Rect::from_min_size(min, Vec2::splat(h)), 1.5, Stroke::new(1.2, col), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(Rect::from_min_size(min, Vec2::splat(h)), 1.5, Stroke::new(1.2_f32, col), egui::StrokeKind::Inside);
     }
     resp
 }
@@ -893,7 +893,7 @@ fn wall_button(ui: &mut egui::Ui, fg: Color32) -> egui::Response {
 fn paint_spinner(painter: &egui::Painter, center: Pos2, r: f32, color: Color32, time: f64) {
     let start = (time * 5.0) as f32;
     let pts: Vec<Pos2> = (0..=16).map(|i| start + i as f32 / 16.0 * std::f32::consts::PI * 1.5).map(|a| center + Vec2::new(a.cos(), a.sin()) * r).collect();
-    painter.add(egui::Shape::line(pts, Stroke::new(1.6, color)));
+    painter.add(egui::Shape::line(pts, Stroke::new(1.6_f32, color)));
 }
 
 fn fmt_ago(secs: u64) -> String {
@@ -2579,10 +2579,10 @@ impl NovaApp {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 // « Rechercher ou lancer » : ouvre la palette (fichiers, Spaces, commandes).
                 let (rect, sr) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
-                ui.painter().rect(rect, 7.0, fg.gamma_multiply(if sr.hovered() { 0.09 } else { 0.05 }), Stroke::new(1.0, fg.gamma_multiply(0.08)), egui::StrokeKind::Inside);
+                ui.painter().rect(rect, 7.0, fg.gamma_multiply(if sr.hovered() { 0.09 } else { 0.05 }), Stroke::new(1.0_f32, fg.gamma_multiply(0.08)), egui::StrokeKind::Inside);
                 let c = Pos2::new(rect.left() + 13.0, rect.center().y);
-                ui.painter().circle_stroke(c - Vec2::new(1.0, 1.0), 4.0, Stroke::new(1.2, dim));
-                ui.painter().line_segment([c + Vec2::new(2.0, 2.0), c + Vec2::new(5.0, 5.0)], Stroke::new(1.2, dim));
+                ui.painter().circle_stroke(c - Vec2::new(1.0, 1.0), 4.0, Stroke::new(1.2_f32, dim));
+                ui.painter().line_segment([c + Vec2::new(2.0, 2.0), c + Vec2::new(5.0, 5.0)], Stroke::new(1.2_f32, dim));
                 // Raccourci à droite s'il reste de la place, sinon seulement le texte (raccourci par « … »).
                 let key = ui.painter().layout_no_wrap(palette_key.clone(), egui::FontId::proportional(11.0), dim.gamma_multiply(0.8));
                 let room = rect.width() - 26.0 - 8.0;
@@ -2835,7 +2835,7 @@ impl NovaApp {
                             let pulse = 0.55 + 0.45 * ((time * 4.0).sin() as f32).abs();
                             painter.circle_filled(c, 4.0, rgb(self.theme.ansi[2]).gamma_multiply(pulse));
                         } else {
-                            painter.circle_stroke(c, 3.5, Stroke::new(1.2, dim));
+                            painter.circle_stroke(c, 3.5, Stroke::new(1.2_f32, dim));
                         }
                         // État à droite : un symbole qui tourne au travail, la durée d'inactivité
                         // sinon (cachée si la colonne est trop étroite).
@@ -3561,7 +3561,7 @@ impl NovaApp {
                                 x += 2.5;
                                 up = !up;
                             }
-                            painter.add(Shape::line(pts, egui::Stroke::new(1.0, color)));
+                            painter.add(Shape::line(pts, egui::Stroke::new(1.0_f32, color)));
                         }
                     }
                     if let Some(m) = hover {
@@ -3630,7 +3630,7 @@ impl NovaApp {
                                     }
                                     let mut fmt = egui::TextFormat::simple(egui::FontId::monospace(12.0), fg);
                                     if item.deprecated {
-                                        fmt.strikethrough = egui::Stroke::new(1.0, dim);
+                                        fmt.strikethrough = egui::Stroke::new(1.0_f32, dim);
                                     }
                                     job.append(&item.label, 0.0, fmt);
                                     if !item.detail.is_empty() {
@@ -4158,7 +4158,7 @@ fn agent_menu(ui: &mut egui::Ui, agents: &[AgentDef], dir: Option<&PathBuf>, cmd
 
 /// Petite icône de dossier / fichier (les émojis ne sont pas dans toutes les polices).
 fn paint_fs_icon(painter: &egui::Painter, c: Pos2, is_dir: bool, color: Color32) {
-    let stroke = Stroke::new(1.1, color);
+    let stroke = Stroke::new(1.1_f32, color);
     if is_dir {
         let body = Rect::from_center_size(c + Vec2::new(0.0, 1.0), Vec2::new(13.0, 9.0));
         let tab = Rect::from_min_size(body.left_top() - Vec2::new(0.0, 2.0), Vec2::new(5.5, 2.5));
@@ -4185,7 +4185,7 @@ fn paint_fs_icon(painter: &egui::Painter, c: Pos2, is_dir: bool, color: Color32)
 fn branch_label(ui: &mut egui::Ui, branch: &str, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 12.0), Sense::hover());
     let p = ui.painter();
-    let stroke = Stroke::new(1.1, color);
+    let stroke = Stroke::new(1.1_f32, color);
     let (x0, x1) = (rect.left() + 2.5, rect.right() - 1.5);
     let (top, bot) = (rect.top() + 2.0, rect.bottom() - 2.0);
     p.line_segment([Pos2::new(x0, top), Pos2::new(x0, bot)], stroke);
@@ -4220,7 +4220,7 @@ pub(super) fn top_toggle(ui: &mut egui::Ui, icon: TopIcon, label: &str, active: 
         p.rect_filled(rect, 6.0, fg.gamma_multiply(0.06));
     }
     let c = Pos2::new(rect.left() + 8.0 + icon_w / 2.0, rect.center().y);
-    let stroke = Stroke::new(1.2, color);
+    let stroke = Stroke::new(1.2_f32, color);
     match icon {
         TopIcon::Sidebar => {
             let r = Rect::from_center_size(c, Vec2::new(14.0, 11.0));
@@ -4257,7 +4257,7 @@ fn split_handle(ui: &mut egui::Ui, fg: Color32) -> f32 {
     }
     let y = rect.center().y;
     let color = if active { fg.gamma_multiply(0.45) } else { fg.gamma_multiply(0.12) };
-    ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(if active { 2.0 } else { 1.0 }, color));
+    ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(if active { 2.0 } else { 1.0_f32 }, color));
     let resp = resp.on_hover_text(t("Glisser pour redimensionner"));
     if resp.dragged() {
         resp.drag_delta().y
@@ -4323,6 +4323,7 @@ mod tests {
         if git(&["init", "-q"]).is_err() {
             return; // git absent
         }
+        let _ = git(&["config", "core.autocrlf", "false"]); // Windows : pas de CRLF
         let _ = git(&["config", "user.email", "test@example.invalid"]);
         let _ = git(&["config", "user.name", "Test"]);
         std::fs::write(dir.join("a.txt"), "un\ndeux\n").unwrap();
@@ -4366,6 +4367,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str]| assert!(git_cmd(&dir).args(args).output().unwrap().status.success(), "{args:?}");
         git(&["init", "-q"]);
+        git(&["config", "core.autocrlf", "false"]); // Windows : pas de CRLF
         git(&["config", "user.email", "t@t"]);
         git(&["config", "user.name", "t"]);
         std::fs::write(dir.join("a.txt"), "v1\n").unwrap();
@@ -4434,6 +4436,7 @@ mod tests {
         for r in [&a, &b] {
             std::fs::create_dir_all(r).unwrap();
             git(r, &["init", "-q", "-b", "main"]);
+            git(r, &["config", "core.autocrlf", "false"]); // Windows : pas de CRLF
             git(r, &["config", "user.email", "t@t"]);
             git(r, &["config", "user.name", "t"]);
             git(r, &["remote", "add", "origin", &dir.join("remote.git").display().to_string()]);
@@ -4483,6 +4486,7 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let git = |args: &[&str]| assert!(git_cmd(&repo).args(args).output().unwrap().status.success(), "{args:?}");
         git(&["init", "-q"]);
+        git(&["config", "core.autocrlf", "false"]); // Windows : pas de CRLF
         git(&["config", "user.email", "t@t"]);
         git(&["config", "user.name", "t"]);
         assert!(create_worktree(&repo, "claude").is_err()); // aucun commit
