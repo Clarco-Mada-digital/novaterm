@@ -1518,6 +1518,9 @@ impl NovaApp {
         config.agent_control_all = self.config.agent_control_all;
         // Ni les alias : ils sont tapés dans chaque nouveau shell.
         config.shell_aliases = self.config.shell_aliases.clone();
+        // Ni les commandes de reprise des agents (lancées au démarrage).
+        config.dev_resume_custom = self.config.dev_resume_custom.clone();
+        config.dev_resume_agents = self.config.dev_resume_agents;
         self.config = config;
         self.config_dirty = true;
         self.toast(t("Configuration importée"));

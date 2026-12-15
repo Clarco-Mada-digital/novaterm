@@ -229,6 +229,25 @@ impl ResumeAgents {
     }
 }
 
+/// Comment reprendre un agent : sa dernière conversation, une conversation choisie
+/// dans sa liste, ou une nouvelle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResumeChoice {
+    Last,
+    Pick,
+    New,
+}
+
+impl ResumeChoice {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Last => t("Dernière conversation"),
+            Self::Pick => t("Choisir dans la liste"),
+            Self::New => t("Nouvelle conversation"),
+        }
+    }
+}
+
 /// Ce que les agents d'IA peuvent faire dans NovaTerm (serveur MCP `novaterm --mcp`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentControl {
@@ -376,6 +395,11 @@ pub struct Config {
     pub dev_pr_status: bool,
     /// Au lancement, reprendre les agents de la session restaurée.
     pub dev_resume_agents: ResumeAgents,
+    /// Reprise par défaut (bouton « Reprendre » et mode automatique).
+    pub dev_resume_choice: ResumeChoice,
+    /// Commandes de reprise personnalisées, une par ligne : `agent last = commande`,
+    /// `agent pick = commande` (remplacent celles connues de NovaTerm).
+    pub dev_resume_custom: String,
     /// Repérer les questions des agents (autorisation, oui / non) et proposer des réponses rapides.
     pub dev_agent_questions: bool,
     /// Part de la hauteur pour la liste des fichiers modifiés (le reste : le diff).
@@ -656,6 +680,8 @@ impl Default for Config {
             git_log_all: true,
             dev_pr_status: true,
             dev_resume_agents: ResumeAgents::Ask,
+            dev_resume_choice: ResumeChoice::Last,
+            dev_resume_custom: String::new(),
             dev_agent_questions: true,
             dev_changes_split: 0.35,
             dev_left_split: 0.58,

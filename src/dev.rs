@@ -422,7 +422,7 @@ enum DevCmd {
     /// Fenêtre de l'historique git (graphe).
     OpenHistory,
     /// Reprendre un agent de la session restaurée (None : tous).
-    Resume(Option<u64>),
+    Resume(Option<u64>, crate::config::ResumeChoice),
     DismissResume,
     /// Créer une pull request pour la branche (fenêtre, ou page web sans `gh`).
     CreatePr(PathBuf, SyncInfo),
@@ -783,16 +783,43 @@ fn safe_bin(b: &str) -> bool {
     !b.is_empty() && b.len() <= 64 && !b.starts_with('-') && b.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// Commande qui relance un agent en reprenant sa dernière conversation dans ce dossier
-/// (options vérifiées sur chaque outil ; les autres sont simplement relancés).
-pub(super) fn resume_command(bin: &str) -> String {
-    match bin {
-        "claude" => "claude --continue".into(),
-        "codex" => "codex resume --last".into(),
-        "opencode" => "opencode --continue".into(),
-        "agy" => "agy --continue".into(),
-        other => other.to_string(),
+/// Commandes de reprise d'un agent : (dernière conversation, liste à choisir).
+/// Options vérifiées sur chaque outil ; sans option connue, None (simple relance).
+/// `custom` : lignes « agent last = commande » / « agent pick = commande » des réglages.
+pub(super) fn resume_commands(bin: &str, custom: &str) -> (Option<String>, Option<String>) {
+    let (mut last, mut pick): (Option<String>, Option<String>) = match bin {
+        "claude" => (Some("claude --continue".into()), Some("claude --resume".into())),
+        "codex" => (Some("codex resume --last".into()), Some("codex resume".into())),
+        "opencode" => (Some("opencode --continue".into()), None),
+        "agy" => (Some("agy --continue".into()), None),
+        _ => (None, None),
+    };
+    for line in custom.lines() {
+        let Some((key, cmd)) = line.split_once('=') else { continue };
+        let mut k = key.split_whitespace();
+        let (Some(b), Some(kind), None) = (k.next(), k.next(), k.next()) else { continue };
+        let cmd = cmd.trim();
+        if b != bin || cmd.is_empty() || cmd.chars().any(|c| c.is_control()) {
+            continue;
+        }
+        match kind {
+            "last" => last = Some(cmd.to_string()),
+            "pick" => pick = Some(cmd.to_string()),
+            _ => {}
+        }
     }
+    (last, pick)
+}
+
+/// Commande à lancer pour un choix de reprise (repli : nouvelle conversation).
+pub(super) fn resume_command(bin: &str, choice: crate::config::ResumeChoice, custom: &str) -> String {
+    let (last, pick) = resume_commands(bin, custom);
+    match choice {
+        crate::config::ResumeChoice::Last => last,
+        crate::config::ResumeChoice::Pick => pick,
+        crate::config::ResumeChoice::New => None,
+    }
+    .unwrap_or_else(|| bin.to_string())
 }
 
 /// Petit arc qui tourne : « au travail », sans texte.
@@ -1473,18 +1500,18 @@ impl NovaApp {
         match self.config.dev_resume_agents {
             crate::config::ResumeAgents::Off => {}
             crate::config::ResumeAgents::Ask => self.dev.resume.push((id, bin.to_string())),
-            crate::config::ResumeAgents::Auto => self.dev_resume(id, bin),
+            crate::config::ResumeAgents::Auto => self.dev_resume(id, bin, self.config.dev_resume_choice),
         }
     }
 
     /// Relance l'agent dans son panneau, en reprenant sa dernière conversation si possible.
-    fn dev_resume(&mut self, id: u64, bin: &str) {
+    fn dev_resume(&mut self, id: u64, bin: &str, choice: crate::config::ResumeChoice) {
         // Seulement un programme réellement installé (le fichier de session n'est pas une commande).
         if !safe_bin(bin) || platform::which(bin).is_none() {
             return;
         }
         if let Some(p) = self.panes.get_mut(&id) {
-            p.write_input(format!("{}\r", resume_command(bin)).as_bytes());
+            p.write_input(format!("{}\r", resume_command(bin, choice, &self.config.dev_resume_custom)).as_bytes());
         }
     }
 
@@ -1894,11 +1921,11 @@ impl NovaApp {
                 DevCmd::OpenFile(p) => self.open_target(Target::File { path: p, line: None, col: None }),
                 DevCmd::ViewFile(p) => self.dev_navigate(Some(p)),
                 DevCmd::OpenHistory => self.dev_open_history(),
-                DevCmd::Resume(which) => {
+                DevCmd::Resume(which, choice) => {
                     let all = std::mem::take(&mut self.dev.resume);
                     for (id, bin) in all {
                         if which.is_none_or(|w| w == id) {
-                            self.dev_resume(id, &bin);
+                            self.dev_resume(id, &bin, choice);
                         } else {
                             self.dev.resume.push((id, bin));
                         }
@@ -2610,15 +2637,30 @@ impl NovaApp {
                                     let g = fit_text(ui, name, egui::FontId::proportional(12.0), fg, ui.available_width() - 80.0);
                                     ui.label(g);
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.small_button(t("Reprendre")).on_hover_text(resume_command(bin)).clicked() {
-                                            cmds.push(DevCmd::Resume(Some(*id)));
+                                        // ▾ : les autres façons de reprendre (selon ce que l'agent sait faire).
+                                        let custom = &self.config.dev_resume_custom;
+                                        let (last, pick) = resume_commands(bin, custom);
+                                        ui.menu_button("▾", |ui| {
+                                            use crate::config::ResumeChoice as R;
+                                            for (c, cmd) in [(R::Last, last.clone()), (R::Pick, pick.clone()), (R::New, Some(bin.clone()))] {
+                                                let Some(cmd) = cmd else { continue };
+                                                if ui.button(c.label()).on_hover_text(&cmd).clicked() {
+                                                    cmds.push(DevCmd::Resume(Some(*id), c));
+                                                    ui.close_menu();
+                                                }
+                                            }
+                                        });
+                                        let def = self.config.dev_resume_choice;
+                                        let cmd = resume_command(bin, def, custom);
+                                        if ui.small_button(t("Reprendre")).on_hover_text(crate::i18n::tf("{} : {}", &[&def.label(), &cmd])).clicked() {
+                                            cmds.push(DevCmd::Resume(Some(*id), def));
                                         }
                                     });
                                 });
                             }
                             ui.horizontal(|ui| {
-                                if offers.len() > 1 && ui.small_button(t("Tout reprendre")).clicked() {
-                                    cmds.push(DevCmd::Resume(None));
+                                if offers.len() > 1 && ui.small_button(t("Tout reprendre")).on_hover_text(self.config.dev_resume_choice.label()).clicked() {
+                                    cmds.push(DevCmd::Resume(None, self.config.dev_resume_choice));
                                 }
                                 if ui.small_button(t("Ignorer")).clicked() {
                                     cmds.push(DevCmd::DismissResume);
@@ -4206,6 +4248,21 @@ mod tests {
         assert!(c.contains("-i 'réunion du 3.m4a'") && c.contains("--out 'réunion du 3.transcript.md'"), "{c}");
         assert!(gemini_command(GeminiAct::Explain, Path::new("/p/a\nb"), "m", false).is_none());
         assert_eq!(media_kind(Path::new("x.PDF")), "pdf");
+    }
+
+    #[test]
+    fn resume() {
+        use crate::config::ResumeChoice as R;
+        assert_eq!(resume_command("claude", R::Last, ""), "claude --continue");
+        assert_eq!(resume_command("claude", R::Pick, ""), "claude --resume");
+        assert_eq!(resume_command("codex", R::Pick, ""), "codex resume");
+        assert_eq!(resume_command("codex", R::Last, ""), "codex resume --last");
+        assert_eq!(resume_command("agy", R::Pick, ""), "agy"); // pas de liste : nouvelle conversation
+        assert_eq!(resume_command("claude", R::New, ""), "claude");
+        let custom = "claude last = claude -c --fork-session\nmine pick = mine sessions\nbad\nx y z = w";
+        assert_eq!(resume_command("claude", R::Last, custom), "claude -c --fork-session");
+        assert_eq!(resume_command("mine", R::Pick, custom), "mine sessions");
+        assert_eq!(resume_command("mine", R::Last, custom), "mine");
     }
 
     #[test]

@@ -1156,4 +1156,10 @@ Agents de la dernière session	Agents from the last session
 Tout reprendre	Resume all
 Ignorer	Dismiss
 Au lancement, agents de la dernière session	At startup, agents from the last session
-Avec la restauration de session : Claude Code (--continue), Codex (resume --last), OpenCode et Antigravity (--continue) reprennent leur dernière conversation ; les autres sont relancés.	With session restore: Claude Code (--continue), Codex (resume --last), OpenCode and Antigravity (--continue) resume their last conversation; others are relaunched.
+Dernière conversation	Last conversation
+Choisir dans la liste	Pick from the list
+Nouvelle conversation	New conversation
+Reprendre par défaut	Resume by default
+Dernière conversation : Claude Code --continue, Codex resume --last, OpenCode et Antigravity --continue. Choisir dans la liste : Claude Code --resume, Codex resume (les autres n'en ont pas : nouvelle conversation). Le menu ▾ à côté de « Reprendre » propose les trois.	Last conversation: Claude Code --continue, Codex resume --last, OpenCode and Antigravity --continue. Pick from the list: Claude Code --resume, Codex resume (others have none: new conversation). The ▾ menu next to "Resume" offers all three.
+Commandes de reprise personnalisées	Custom resume commands
+Une ligne par commande : « agent last = commande » (dernière conversation) ou « agent pick = commande » (liste). Elles remplacent celles connues de NovaTerm.	One line per command: "agent last = command" (last conversation) or "agent pick = command" (list). They replace the ones NovaTerm knows.

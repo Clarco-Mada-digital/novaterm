@@ -864,7 +864,16 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
                 }
             });
         });
-        hint(ui, t("Avec la restauration de session : Claude Code (--continue), Codex (resume --last), OpenCode et Antigravity (--continue) reprennent leur dernière conversation ; les autres sont relancés."));
+        ui.horizontal(|ui| {
+            ui.label(t("Reprendre par défaut"));
+            for c in [crate::config::ResumeChoice::Last, crate::config::ResumeChoice::Pick, crate::config::ResumeChoice::New] {
+                ui.selectable_value(&mut config.dev_resume_choice, c, c.label());
+            }
+        });
+        hint(ui, t("Dernière conversation : Claude Code --continue, Codex resume --last, OpenCode et Antigravity --continue. Choisir dans la liste : Claude Code --resume, Codex resume (les autres n'en ont pas : nouvelle conversation). Le menu ▾ à côté de « Reprendre » propose les trois."));
+        ui.label(t("Commandes de reprise personnalisées"));
+        ui.add(egui::TextEdit::multiline(&mut config.dev_resume_custom).hint_text("claude last = claude --continue --fork-session\nmonagent pick = monagent sessions").desired_rows(2).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+        hint(ui, t("Une ligne par commande : « agent last = commande » (dernière conversation) ou « agent pick = commande » (liste). Elles remplacent celles connues de NovaTerm."));
         ui.checkbox(&mut config.dev_agent_notify, t("Prévenir quand un agent a fini ou attend ma réponse"));
         hint(ui, t("Notification du bureau si NovaTerm est en arrière-plan, pastille sur l'onglet sinon."));
         ui.checkbox(&mut config.dev_agent_questions, t("Repérer les questions des agents et proposer des réponses rapides"));
