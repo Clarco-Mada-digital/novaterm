@@ -400,6 +400,10 @@ pub struct Config {
     /// Commandes de reprise personnalisées, une par ligne : `agent last = commande`,
     /// `agent pick = commande` (remplacent celles connues de NovaTerm).
     pub dev_resume_custom: String,
+    /// Proposer l'espace de travail des projets qui ont un `.novaterm.toml`.
+    pub dev_project_file: bool,
+    /// Fichiers de projet acceptés (empreinte : dossier + contenu).
+    pub trusted_projects: Vec<String>,
     /// Repérer les questions des agents (autorisation, oui / non) et proposer des réponses rapides.
     pub dev_agent_questions: bool,
     /// Part de la hauteur pour la liste des fichiers modifiés (le reste : le diff).
@@ -682,6 +686,8 @@ impl Default for Config {
             dev_resume_agents: ResumeAgents::Ask,
             dev_resume_choice: ResumeChoice::Last,
             dev_resume_custom: String::new(),
+            dev_project_file: true,
+            trusted_projects: Vec::new(),
             dev_agent_questions: true,
             dev_changes_split: 0.35,
             dev_left_split: 0.58,

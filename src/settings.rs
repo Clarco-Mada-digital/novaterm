@@ -874,6 +874,16 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
         ui.label(t("Commandes de reprise personnalisées"));
         ui.add(egui::TextEdit::multiline(&mut config.dev_resume_custom).hint_text("claude last = claude --continue --fork-session\nmonagent pick = monagent sessions").desired_rows(2).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
         hint(ui, t("Une ligne par commande : « agent last = commande » (dernière conversation) ou « agent pick = commande » (liste). Elles remplacent celles connues de NovaTerm."));
+        ui.checkbox(&mut config.dev_project_file, t("Proposer l'espace de travail des projets (.novaterm.toml)"));
+        hint(ui, t("Un projet peut décrire ses onglets, commandes, agents, tâches et variables d'environnement dans .novaterm.toml (clic droit sur un Space → « Créer .novaterm.toml… »). Rien n'est lancé sans votre accord, redemandé si le fichier change."));
+        if !config.trusted_projects.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(crate::i18n::tf("{} fichier(s) de projet accepté(s)", &[&config.trusted_projects.len()])).small());
+                if ui.small_button(t("Tout oublier")).on_hover_text(t("Votre accord sera redemandé à la prochaine ouverture")).clicked() {
+                    config.trusted_projects.clear();
+                }
+            });
+        }
         ui.checkbox(&mut config.dev_agent_notify, t("Prévenir quand un agent a fini ou attend ma réponse"));
         hint(ui, t("Notification du bureau si NovaTerm est en arrière-plan, pastille sur l'onglet sinon."));
         ui.checkbox(&mut config.dev_agent_questions, t("Repérer les questions des agents et proposer des réponses rapides"));

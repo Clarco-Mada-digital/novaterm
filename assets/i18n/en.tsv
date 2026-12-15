@@ -1163,3 +1163,27 @@ Reprendre par défaut	Resume by default
 Dernière conversation : Claude Code --continue, Codex resume --last, OpenCode et Antigravity --continue. Choisir dans la liste : Claude Code --resume, Codex resume (les autres n'en ont pas : nouvelle conversation). Le menu ▾ à côté de « Reprendre » propose les trois.	Last conversation: Claude Code --continue, Codex resume --last, OpenCode and Antigravity --continue. Pick from the list: Claude Code --resume, Codex resume (others have none: new conversation). The ▾ menu next to "Resume" offers all three.
 Commandes de reprise personnalisées	Custom resume commands
 Une ligne par commande : « agent last = commande » (dernière conversation) ou « agent pick = commande » (liste). Elles remplacent celles connues de NovaTerm.	One line per command: "agent last = command" (last conversation) or "agent pick = command" (list). They replace the ones NovaTerm knows.
+Fichier trop gros	File too large
+Ce projet n'a pas de fichier .novaterm.toml	This project has no .novaterm.toml file
+.novaterm.toml refusé : {}	.novaterm.toml rejected: {}
+.novaterm.toml a changé entre-temps : rien n'a été lancé	.novaterm.toml changed in the meantime: nothing was launched
+Agent « {} » introuvable sur cet ordinateur	Agent "{}" not found on this computer
+Espace de travail « {} » ouvert	Workspace "{}" opened
+.novaterm.toml créé : décrivez vos onglets, commandes et agents	.novaterm.toml created: describe your tabs, commands and agents
+Ce projet décrit son espace de travail (.novaterm.toml)	This project describes its workspace (.novaterm.toml)
+Onglets, commandes et agents du projet (demande votre accord la première fois)	The project's tabs, commands and agents (asks for your approval the first time)
+⚠ .novaterm.toml : {}	⚠ .novaterm.toml: {}
+Ouvrir l'espace de travail (.novaterm.toml)	Open the workspace (.novaterm.toml)
+Onglets, commandes et agents décrits par le projet (demande votre accord)	Tabs, commands and agents described by the project (asks for your approval)
+Créer .novaterm.toml…	Create .novaterm.toml…
+Décrire l'espace de travail de ce projet, à partager avec l'équipe	Describe this project's workspace, to share with the team
+Proposer l'espace de travail des projets (.novaterm.toml)	Offer project workspaces (.novaterm.toml)
+Un projet peut décrire ses onglets, commandes, agents, tâches et variables d'environnement dans .novaterm.toml (clic droit sur un Space → « Créer .novaterm.toml… »). Rien n'est lancé sans votre accord, redemandé si le fichier change.	A project can describe its tabs, commands, agents, tasks and environment variables in .novaterm.toml (right-click a Space → "Create .novaterm.toml…"). Nothing is launched without your approval, asked again if the file changes.
+{} fichier(s) de projet accepté(s)	{} project file(s) approved
+Tout oublier	Forget all
+Votre accord sera redemandé à la prochaine ouverture	Your approval will be asked again next time
+Le fichier .novaterm.toml de « {} » va lancer :\n\n{}\n\nCe fichier vient du projet (peut-être de quelqu'un d'autre). Votre accord est retenu tant qu'il ne change pas.	The .novaterm.toml file of "{}" will launch:\n\n{}\n\nThis file comes from the project (maybe from someone else). Your approval is kept as long as it does not change.
+Ouvrir l'espace de travail de ce projet ?	Open this project's workspace?
+Lancer	Launch
+Ouvrir l'espace de travail du projet	Open the project workspace
+Créer .novaterm.toml	Create .novaterm.toml

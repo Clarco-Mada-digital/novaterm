@@ -28,6 +28,7 @@ mod layout;
 mod links;
 mod lsp;
 mod platform;
+mod project_file;
 mod quake;
 mod render;
 mod session;

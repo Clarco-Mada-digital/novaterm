@@ -245,6 +245,8 @@ enum ConfirmKind {
     Push(PathBuf, dev::SyncInfo),
     /// Supprimer une remise (stash) : (dépôt, nom, message).
     DropStash(PathBuf, String, String),
+    /// Lancer l'espace de travail d'un projet : (dossier, ce qui sera lancé, empreinte du fichier).
+    Workspace(PathBuf, Vec<String>, String),
 }
 
 struct Confirm {
@@ -1275,6 +1277,28 @@ impl NovaApp {
         [("NOVATERM_PANE_ID", id.to_string()), ("NOVATERM_INSTANCE", std::process::id().to_string())]
     }
 
+    /// Panneau avec des variables d'environnement en plus (espace de travail d'un projet).
+    fn spawn_pane_env(&mut self, cwd: Option<PathBuf>, extra: &[(String, String)]) -> Option<u64> {
+        if extra.is_empty() {
+            return self.spawn_pane(cwd);
+        }
+        let (cols, rows) = self.spawn_size(None);
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut env: Vec<(&str, String)> = Self::pane_env(id).to_vec();
+        env.extend(extra.iter().map(|(k, v)| (k.as_str(), v.clone())));
+        match Pane::spawn(cols, rows, &self.config, cwd, &env, self.ctx.clone()) {
+            Ok(pane) => {
+                self.panes.insert(id, pane);
+                Some(id)
+            }
+            Err(e) => {
+                self.toast(crate::i18n::tf("Échec du lancement du shell : {}", &[&e]));
+                None
+            }
+        }
+    }
+
     fn spawn_pane(&mut self, cwd: Option<PathBuf>) -> Option<u64> {
         let size = self.spawn_size(None);
         self.spawn_pane_sized(cwd, size)
@@ -1421,6 +1445,14 @@ impl NovaApp {
                 },
                 t("Annuler les modifications"),
             ),
+            ConfirmKind::Workspace(root, items, _) => (
+                "Ouvrir l'espace de travail de ce projet ?",
+                crate::i18n::tf(
+                    "Le fichier .novaterm.toml de « {} » va lancer :\n\n{}\n\nCe fichier vient du projet (peut-être de quelqu'un d'autre). Votre accord est retenu tant qu'il ne change pas.",
+                    &[&root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), &items.iter().take(30).map(|i| Self::one_line(i, 160)).collect::<Vec<_>>().join("\n")],
+                ),
+                t("Lancer"),
+            ),
             ConfirmKind::DropStash(_, name, msg) => (
                 "Supprimer cette remise ?",
                 crate::i18n::tf("« {} — {} » sera supprimée. Les changements qu'elle contient seront perdus.", &[name, msg]),
@@ -1507,6 +1539,7 @@ impl NovaApp {
             }
             ConfirmKind::Push(root, sync) => self.dev_push(root, &sync),
             ConfirmKind::DropStash(root, name, _) => self.dev_drop_stash(root, name),
+            ConfirmKind::Workspace(root, _, fp) => self.dev_trust_workspace(root, fp),
         }
     }
 
@@ -1521,6 +1554,8 @@ impl NovaApp {
         // Ni les commandes de reprise des agents (lancées au démarrage).
         config.dev_resume_custom = self.config.dev_resume_custom.clone();
         config.dev_resume_agents = self.config.dev_resume_agents;
+        // Ni la liste des fichiers de projet acceptés.
+        config.trusted_projects = self.config.trusted_projects.clone();
         self.config = config;
         self.config_dirty = true;
         self.toast(t("Configuration importée"));

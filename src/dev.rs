@@ -23,6 +23,8 @@ mod view;
 mod history;
 #[path = "git_pr.rs"]
 mod pr;
+#[path = "dev_project.rs"]
+mod project;
 use view::{is_image, is_markdown, ImageView};
 use crate::highlight;
 
@@ -386,11 +388,17 @@ struct SpacePicker {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum DevPal {
     History,
+    Workspace,
+    CreateProjectFile,
 }
 
 impl DevPal {
     /// (action, libellé, mots-clés de recherche)
-    const ALL: &'static [(DevPal, &'static str, &'static str)] = &[(DevPal::History, "Historique git (graphe)", "historique git graphe commits branches log history stash remise")];
+    const ALL: &'static [(DevPal, &'static str, &'static str)] = &[
+        (DevPal::History, "Historique git (graphe)", "historique git graphe commits branches log history stash remise"),
+        (DevPal::Workspace, "Ouvrir l'espace de travail du projet", "workspace espace travail projet novaterm.toml onglets"),
+        (DevPal::CreateProjectFile, "Créer .novaterm.toml", "workspace espace travail projet novaterm.toml fichier créer"),
+    ];
 }
 
 /// Actions décidées pendant le rendu, appliquées ensuite (emprunts).
@@ -424,6 +432,9 @@ enum DevCmd {
     /// Reprendre un agent de la session restaurée (None : tous).
     Resume(Option<u64>, crate::config::ResumeChoice),
     DismissResume,
+    /// Espace de travail du projet (`.novaterm.toml`), ou modèle à créer.
+    OpenWorkspace(PathBuf),
+    CreateProjectFile(PathBuf),
     /// Créer une pull request pour la branche (fenêtre, ou page web sans `gh`).
     CreatePr(PathBuf, SyncInfo),
     OpenFile(PathBuf),
@@ -513,6 +524,8 @@ pub(super) struct DevState {
     gh: Option<bool>,
     pr: pr::PrWatch,
     pr_dialog: Option<pr::PrDialog>,
+    project: Option<project::ProjectCache>,
+    ws_launched: Option<(PathBuf, f64)>,
     md_cache: egui_commonmark::CommonMarkCache,
     /// Navigation en attente (fichier modifié non enregistré) : None dedans = retour à la liste.
     pending_nav: Option<Option<PathBuf>>,
@@ -602,6 +615,8 @@ impl DevState {
             gh: None,
             pr: Default::default(),
             pr_dialog: None,
+            project: None,
+            ws_launched: None,
             md_cache: Default::default(),
             pending_nav: None,
             hl_cache: None,
@@ -1604,6 +1619,17 @@ impl NovaApp {
     pub(super) fn dev_palette_run(&mut self, a: DevPal) {
         match a {
             DevPal::History => self.dev_open_history(),
+            DevPal::Workspace | DevPal::CreateProjectFile => {
+                let Some(root) = self.active_space() else {
+                    self.toast(t("Aucun projet actif"));
+                    return;
+                };
+                if a == DevPal::Workspace {
+                    self.dev_open_workspace(root);
+                } else {
+                    self.dev_create_project_file(root);
+                }
+            }
         }
     }
 
@@ -1932,6 +1958,8 @@ impl NovaApp {
                     }
                 }
                 DevCmd::DismissResume => self.dev.resume.clear(),
+                DevCmd::OpenWorkspace(root) => self.dev_open_workspace(root),
+                DevCmd::CreateProjectFile(root) => self.dev_create_project_file(root),
                 DevCmd::CreatePr(root, sync) => self.dev_open_pr(root, sync),
                 DevCmd::AnswerAgent(id, keys) => {
                     // La question doit être toujours là (pas de touche envoyée « à l'aveugle »).
@@ -2469,6 +2497,11 @@ impl NovaApp {
             self.dev.ssh_hosts_at = Some(time);
         }
         let machines = self.dev_machines();
+        // Fichier de projet du Space actif : (nom, erreur éventuelle).
+        let project: Option<(PathBuf, Result<String, String>)> = space.and_then(|root| {
+            let r = self.dev_project(root, time)?.as_ref().map(|(f, _)| f.name.clone().unwrap_or_else(|| display_name(root))).map_err(|e| e.clone());
+            Some((root.to_path_buf(), r))
+        });
         let resp = egui::SidePanel::left("dev_left")
             .resizable(true)
             .default_width(self.config.dev_left_width)
@@ -2502,6 +2535,25 @@ impl NovaApp {
                     cmds.push(DevCmd::Palette);
                 }
                 ui.add_space(6.0);
+                if let Some((root, p)) = &project {
+                    match p {
+                        Ok(name) => {
+                            ui.horizontal(|ui| {
+                                let g = fit_text(ui, format!("◆ {name}"), egui::FontId::proportional(12.0), fg.gamma_multiply(0.85), ui.available_width() - 70.0);
+                                ui.label(g).on_hover_text(t("Ce projet décrit son espace de travail (.novaterm.toml)"));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button(t("Ouvrir")).on_hover_text(t("Onglets, commandes et agents du projet (demande votre accord la première fois)")).clicked() {
+                                        cmds.push(DevCmd::OpenWorkspace(root.clone()));
+                                    }
+                                });
+                            });
+                        }
+                        Err(e) => {
+                            ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("⚠ .novaterm.toml : {}", &[e])).small().color(rgb(self.theme.ansi[3]))).wrap());
+                        }
+                    }
+                    ui.add_space(4.0);
+                }
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(t("SPACES")).small().strong().color(dim));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2582,6 +2634,15 @@ impl NovaApp {
                                         ui.close_menu();
                                     }
                                     ui.separator();
+                                }
+                                if path.join(crate::project_file::FILE_NAME).is_file() {
+                                    if ui.button(t("Ouvrir l'espace de travail (.novaterm.toml)")).on_hover_text(t("Onglets, commandes et agents décrits par le projet (demande votre accord)")).clicked() {
+                                        cmds.push(DevCmd::OpenWorkspace(path.clone()));
+                                        ui.close_menu();
+                                    }
+                                } else if ui.button(t("Créer .novaterm.toml…")).on_hover_text(t("Décrire l'espace de travail de ce projet, à partager avec l'équipe")).clicked() {
+                                    cmds.push(DevCmd::CreateProjectFile(path.clone()));
+                                    ui.close_menu();
                                 }
                                 if ui.button(t("Ouvrir le dossier")).clicked() {
                                     cmds.push(DevCmd::OpenFolder(path.clone()));
@@ -2837,7 +2898,9 @@ impl NovaApp {
                         if let Some(root) = space {
                             let stale = self.dev.tasks.as_ref().is_none_or(|(r, at, _)| r != root || time - at > 10.0);
                             if stale {
-                                self.dev.tasks = Some((root.to_path_buf(), time, crate::tasks::detect(root)));
+                                let mut tasks = self.dev_project_tasks(root, time);
+                                tasks.extend(crate::tasks::detect(root));
+                                self.dev.tasks = Some((root.to_path_buf(), time, tasks));
                             }
                             let tasks = self.dev.tasks.as_ref().map(|t| t.2.clone()).unwrap_or_default();
                             if !tasks.is_empty() {
