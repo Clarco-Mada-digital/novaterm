@@ -671,6 +671,13 @@ fn page_window(ui: &mut egui::Ui, config: &mut Config) {
         ui.checkbox(&mut config.always_on_top, t("Toujours au premier plan"));
 
     });
+    card(ui, t("Mode présentation"), |ui| {
+        hint(ui, t("Pour les démos et les captures : palette (Ctrl+Maj+P) → « Mode présentation », ou Ctrl+Alt+Maj+P. Rien n'est changé dans vos réglages."));
+        ui.add(egui::Slider::new(&mut config.presentation_zoom, 1.0..=3.0).step_by(0.1).text(t("Agrandissement")));
+        ui.checkbox(&mut config.presentation_prompt, t("Prompt neutre dans les nouveaux terminaux (dossier courant seulement)"));
+        ui.checkbox(&mut config.presentation_hide_paths, t("Masquer les chemins, l'utilisateur et la machine dans l'interface"));
+        ui.checkbox(&mut config.presentation_quiet, t("Pas de notification ni de son pendant la présentation"));
+    });
     card(ui, t("Barres"), |ui| {
         ui.checkbox(&mut config.show_tab_bar, t("Barre d'onglets"));
         ui.add_enabled(config.show_tab_bar, egui::Checkbox::new(&mut config.hide_single_tab, t("Masquer s'il n'y a qu'un onglet")));

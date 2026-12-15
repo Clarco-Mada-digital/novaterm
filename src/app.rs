@@ -335,6 +335,8 @@ pub struct NovaApp {
     bell_until: f64,
     pane_rects: Vec<(u64, Rect)>,
     fullscreen: bool,
+    /// Mode présentation actif : facteur de zoom d'avant.
+    presenting: Option<f32>,
     applied_decorations: bool,
     applied_on_top: bool,
     window_title: String,
@@ -668,6 +670,7 @@ impl NovaApp {
             bell_until: 0.0,
             pane_rects: Vec::new(),
             fullscreen: config.start_fullscreen,
+            presenting: None,
             applied_decorations,
             applied_on_top: config.always_on_top,
             window_title: "NovaTerm".into(),
@@ -1275,8 +1278,32 @@ impl NovaApp {
 
     /// Variables propres à chaque panneau : `novaterm --mcp`, lancé par un agent dans
     /// ce panneau, sait ainsi à quelle fenêtre et à quel panneau il appartient.
-    fn pane_env(id: u64) -> [(&'static str, String); 2] {
-        [("NOVATERM_PANE_ID", id.to_string()), ("NOVATERM_INSTANCE", std::process::id().to_string())]
+    fn pane_env(&self, id: u64) -> Vec<(&'static str, String)> {
+        let mut v = vec![("NOVATERM_PANE_ID", id.to_string()), ("NOVATERM_INSTANCE", std::process::id().to_string())];
+        if self.presenting.is_some() && self.config.presentation_prompt {
+            v.push(("NOVATERM_PRESENT", "1".into()));
+        }
+        v
+    }
+
+    /// Mode présentation : interface agrandie, chemins discrets, notifications muettes,
+    /// prompt neutre dans les nouveaux terminaux. Rien n'est changé dans la configuration.
+    fn toggle_presentation(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some(prev) = self.presenting.take() {
+            self.ctx.set_zoom_factor(prev);
+            platform::QUIET.store(false, Relaxed);
+            platform::HIDE_PATHS.store(false, Relaxed);
+            self.toast(t("Mode présentation terminé"));
+        } else {
+            let prev = self.ctx.zoom_factor();
+            self.presenting = Some(prev);
+            self.ctx.set_zoom_factor(prev * self.config.presentation_zoom.clamp(1.0, 3.0));
+            platform::QUIET.store(self.config.presentation_quiet, Relaxed);
+            platform::HIDE_PATHS.store(self.config.presentation_hide_paths, Relaxed);
+            let key = self.bindings.first_shortcut(Action::Presentation);
+            self.toast(crate::i18n::tf("Mode présentation — {} pour en sortir", &[&if key.is_empty() { t("la palette").to_string() } else { key }]));
+        }
     }
 
     /// Panneau avec des variables d'environnement en plus (espace de travail d'un projet).
@@ -1287,7 +1314,7 @@ impl NovaApp {
         let (cols, rows) = self.spawn_size(None);
         let id = self.next_id;
         self.next_id += 1;
-        let mut env: Vec<(&str, String)> = Self::pane_env(id).to_vec();
+        let mut env: Vec<(&str, String)> = self.pane_env(id);
         env.extend(extra.iter().map(|(k, v)| (k.as_str(), v.clone())));
         match Pane::spawn(cols, rows, &self.config, cwd, &env, self.ctx.clone()) {
             Ok(pane) => {
@@ -1309,7 +1336,7 @@ impl NovaApp {
     fn spawn_pane_sized(&mut self, cwd: Option<PathBuf>, (cols, rows): (usize, usize)) -> Option<u64> {
         let id = self.next_id;
         self.next_id += 1;
-        match Pane::spawn(cols, rows, &self.config, cwd, &Self::pane_env(id), self.ctx.clone()) {
+        match Pane::spawn(cols, rows, &self.config, cwd, &self.pane_env(id), self.ctx.clone()) {
             Ok(pane) => {
                 self.panes.insert(id, pane);
                 Some(id)
@@ -1326,7 +1353,7 @@ impl NovaApp {
     fn respawn(&mut self, id: u64) {
         let cwd = self.start_cwd().or_else(dirs::home_dir);
         let (cols, rows) = self.panes.get(&id).map(|p| (p.cols, p.rows)).unwrap_or((80, 24));
-        match Pane::spawn(cols, rows, &self.config, cwd, &Self::pane_env(id), self.ctx.clone()) {
+        match Pane::spawn(cols, rows, &self.config, cwd, &self.pane_env(id), self.ctx.clone()) {
             Ok(pane) => {
                 self.panes.insert(id, pane);
                 self.toast(t("Shell relancé"));
@@ -1855,7 +1882,13 @@ impl NovaApp {
     }
 
     fn pane_title(&self, id: u64) -> String {
-        self.panes.get(&id).map(|p| p.title.clone()).unwrap_or_else(|| "shell".into())
+        let title = self.panes.get(&id).map(|p| p.title.clone()).unwrap_or_else(|| "shell".into());
+        // Mode présentation : « moi@machine: ~/projets/app » devient « app ».
+        if platform::HIDE_PATHS.load(std::sync::atomic::Ordering::Relaxed) && (title.contains('@') || title.contains('/') || title.contains('\\')) {
+            let last = title.rsplit(['/', '\\', ':', '@', ' ']).find(|s| !s.trim().is_empty()).unwrap_or("shell");
+            return last.trim().to_string();
+        }
+        title
     }
 
     fn active_pane_title(&self) -> String {
@@ -1967,6 +2000,7 @@ impl NovaApp {
             }
             NewWindow => self.new_window(),
             Fullscreen => self.toggle_fullscreen(),
+            Presentation => self.toggle_presentation(),
             ToggleMaximize => {
                 let max = self.ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
@@ -3819,11 +3853,12 @@ impl NovaApp {
             surface = rgb(self.theme.ansi[3]);
         }
         let fg = rgb(self.theme.foreground);
+        let shown_title = self.focused_id().map(|id| self.pane_title(id)).unwrap_or_default();
         let mut info = self
             .focused_id()
             .and_then(|id| self.panes.get(&id))
             .map(|p| {
-                let mut s = format!("{}  ·  {}×{}", p.title, p.cols, p.rows);
+                let mut s = format!("{}{}  ·  {}×{}", if self.presenting.is_some() { t("● Présentation  ·  ") } else { "" }, shown_title, p.cols, p.rows);
                 let off = p.term.grid().display_offset();
                 if off > 0 {
                     s.push_str(&format!("  ·  ↑ {off} lignes"));

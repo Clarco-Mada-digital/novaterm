@@ -406,6 +406,14 @@ pub struct Config {
     pub trusted_projects: Vec<String>,
     /// Agents cochés la dernière fois pour « une demande à plusieurs agents ».
     pub dev_fanout_agents: Vec<String>,
+    /// Mode présentation : agrandissement de toute l'interface.
+    pub presentation_zoom: f32,
+    /// Mode présentation : prompt neutre dans les nouveaux terminaux.
+    pub presentation_prompt: bool,
+    /// Mode présentation : chemins réduits au nom du dossier.
+    pub presentation_hide_paths: bool,
+    /// Mode présentation : pas de notification ni de son.
+    pub presentation_quiet: bool,
     /// Repérer les questions des agents (autorisation, oui / non) et proposer des réponses rapides.
     pub dev_agent_questions: bool,
     /// Part de la hauteur pour la liste des fichiers modifiés (le reste : le diff).
@@ -691,6 +699,10 @@ impl Default for Config {
             dev_project_file: true,
             trusted_projects: Vec::new(),
             dev_fanout_agents: Vec::new(),
+            presentation_zoom: 1.5,
+            presentation_prompt: true,
+            presentation_hide_paths: true,
+            presentation_quiet: true,
             dev_agent_questions: true,
             dev_changes_split: 0.35,
             dev_left_split: 0.58,

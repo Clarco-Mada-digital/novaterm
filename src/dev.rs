@@ -789,6 +789,10 @@ fn display_name(path: &Path) -> String {
 
 /// Chemin avec « ~ » pour le dossier personnel.
 pub(super) fn tilde(path: &Path) -> String {
+    // Mode présentation : seulement le nom du dossier (ni utilisateur ni arborescence).
+    if platform::HIDE_PATHS.load(std::sync::atomic::Ordering::Relaxed) {
+        return display_name(path);
+    }
     if let Some(home) = dirs::home_dir() {
         if let Ok(rest) = path.strip_prefix(&home) {
             let r = rest.display().to_string();

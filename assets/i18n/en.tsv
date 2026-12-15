@@ -1248,3 +1248,13 @@ Aucun agent lancé. « + » dans la colonne Agents pour en démarrer un.	No agen
 Ouvrir ce terminal	Open this terminal
 Mur d'agents : l'écran de tous les agents d'un coup d'œil	Agent wall: every agent's screen at a glance
 Mur d'agents	Agent wall
+Mode présentation	Presentation mode
+Mode présentation terminé	Presentation mode ended
+Mode présentation — {} pour en sortir	Presentation mode — {} to exit
+la palette	the palette
+● Présentation  ·  	● Presenting  ·  
+Pour les démos et les captures : palette (Ctrl+Maj+P) → « Mode présentation », ou Ctrl+Alt+Maj+P. Rien n'est changé dans vos réglages.	For demos and screenshots: palette (Ctrl+Shift+P) → "Presentation mode", or Ctrl+Alt+Shift+P. Your settings are not changed.
+Agrandissement	Magnification
+Prompt neutre dans les nouveaux terminaux (dossier courant seulement)	Neutral prompt in new terminals (current folder only)
+Masquer les chemins, l'utilisateur et la machine dans l'interface	Hide paths, user and machine name in the interface
+Pas de notification ni de son pendant la présentation	No notifications or sounds while presenting

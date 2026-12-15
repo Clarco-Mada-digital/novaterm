@@ -223,7 +223,15 @@ pub fn split_args(line: &str) -> Vec<String> {
 
 /// Notification du bureau. Sous Windows elle passe par PowerShell (~500 ms) :
 /// l'appel est fait dans un fil pour ne pas figer l'affichage.
+/// Mode présentation : pas de notification ni de son (réglable).
+pub static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Mode présentation : chemins réduits au nom du dossier dans l'interface.
+pub static HIDE_PATHS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn notify(title: &str, body: &str) {
+    if QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     if cfg!(windows) {
         let (t, b) = (title.to_string(), body.to_string());
         std::thread::spawn(move || notify_blocking(&t, &b));
@@ -268,6 +276,9 @@ fn notify_blocking(title: &str, body: &str) {
 
 /// Petit son de fin de tâche (si disponible).
 pub fn play_sound() {
+    if QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     if cfg!(target_os = "linux") {
         for f in [
             "/usr/share/sounds/freedesktop/stereo/complete.oga",

@@ -72,6 +72,16 @@ add-zsh-hook precmd _novaterm_setup
 add-zsh-hook preexec _novaterm_preexec
 
 (( $+commands[imgcat] )) || imgcat() { "${NOVATERM_BIN:-novaterm}" --imgcat "$@" }
+
+# Mode présentation : prompt neutre (dossier courant seulement), appliqué en dernier.
+if [[ -n "$NOVATERM_PRESENT" ]]; then
+  _novaterm_present() {
+    precmd_functions=(${precmd_functions:#_novaterm_present} _novaterm_present)
+    PROMPT='%1~ ❯ '
+    RPROMPT=''
+  }
+  add-zsh-hook precmd _novaterm_present
+fi
 "#;
 
 const BASH_INTEGRATION: &str = r#"# NovaTerm — hooks bash (généré automatiquement, ne pas modifier)
@@ -94,6 +104,10 @@ if [ -z "$__novaterm_loaded" ]; then
   trap '__novaterm_preexec' DEBUG
   PROMPT_COMMAND="__novaterm_status=\$?;${PROMPT_COMMAND:+$PROMPT_COMMAND;}__novaterm_precmd"
   command -v imgcat >/dev/null 2>&1 || imgcat() { "${NOVATERM_BIN:-novaterm}" --imgcat "$@"; }
+  # Mode présentation : prompt neutre (dossier courant seulement).
+  if [ -n "$NOVATERM_PRESENT" ]; then
+    PROMPT_COMMAND="${PROMPT_COMMAND};PS1='\W ❯ '"
+  fi
 fi
 "#;
 
@@ -123,6 +137,8 @@ function global:prompt {
     if ($global:__novatermPrompt) { $body = (& $global:__novatermPrompt) -join '' }
   } catch { }
   if (-not $body) { $body = "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) " }
+  # Mode presentation : prompt neutre (dossier courant seulement).
+  if ($env:NOVATERM_PRESENT) { $body = "$(Split-Path -Leaf $cwd) > " }
   # $LASTEXITCODE doit rester tel quel pour les scripts de l'utilisateur.
   $global:LASTEXITCODE = $native
   "$head$body$e]6973;B$e\"
