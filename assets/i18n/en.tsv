@@ -1150,3 +1150,10 @@ Ouvre la page de création dans le navigateur (installez « gh » pour le faire 
 Créer une PR	Create a PR
 Afficher le statut de la pull request (vérifications CI, revue)	Show the pull request status (CI checks, review)
 Avec « gh » (GitHub CLI) installé et connecté : « Créer une PR » après avoir poussé, puis « ● PR #n » coloré selon la CI. Sans gh, la page de création s'ouvre dans le navigateur.	With "gh" (GitHub CLI) installed and logged in: "Create a PR" after pushing, then "● PR #n" colored by CI. Without gh, the creation page opens in the browser.
+Me proposer de les reprendre	Offer to resume them
+Les reprendre automatiquement	Resume them automatically
+Agents de la dernière session	Agents from the last session
+Tout reprendre	Resume all
+Ignorer	Dismiss
+Au lancement, agents de la dernière session	At startup, agents from the last session
+Avec la restauration de session : Claude Code (--continue), Codex (resume --last), OpenCode et Antigravity (--continue) reprennent leur dernière conversation ; les autres sont relancés.	With session restore: Claude Code (--continue), Codex (resume --last), OpenCode and Antigravity (--continue) resume their last conversation; others are relaunched.

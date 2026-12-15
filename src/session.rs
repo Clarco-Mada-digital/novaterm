@@ -18,6 +18,9 @@ pub enum Node {
         /// Texte affiché avant le shell (restauration du contenu).
         #[serde(default)]
         content: Option<String>,
+        /// Agent d'IA qui tournait dans ce panneau (reprise proposée au lancement).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     Split {
         horizontal: bool,
@@ -30,7 +33,7 @@ pub enum Node {
 impl Node {
     #[cfg(test)]
     pub fn leaf(cwd: Option<String>) -> Self {
-        Node::Leaf { cwd, command: None, content: None }
+        Node::Leaf { cwd, command: None, content: None, agent: None }
     }
 
     /// Panneaux dans l'ordre (pour l'édition des profils).
@@ -113,7 +116,7 @@ mod tests {
                     root: Node::Split {
                         horizontal: true,
                         ratio: 0.4,
-                        a: Box::new(Node::Leaf { cwd: None, command: Some("npm run dev".into()), content: Some("a\nb".into()) }),
+                        a: Box::new(Node::Leaf { cwd: None, command: Some("npm run dev".into()), content: Some("a\nb".into()), agent: Some("claude".into()) }),
                         b: Box::new(Node::leaf(None)),
                     },
                 },

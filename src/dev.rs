@@ -421,6 +421,9 @@ enum DevCmd {
     AnswerAgent(u64, String),
     /// Fenêtre de l'historique git (graphe).
     OpenHistory,
+    /// Reprendre un agent de la session restaurée (None : tous).
+    Resume(Option<u64>),
+    DismissResume,
     /// Créer une pull request pour la branche (fenêtre, ou page web sans `gh`).
     CreatePr(PathBuf, SyncInfo),
     OpenFile(PathBuf),
@@ -495,6 +498,8 @@ pub(super) struct DevState {
     agent_busy_since: HashMap<u64, std::time::Instant>,
     /// Question posée par un agent au repos : (sortie lue jusqu'à, question).
     agent_wait: HashMap<u64, (std::time::Instant, Option<crate::agent_prompt::Question>)>,
+    /// Agents de la session restaurée à reprendre : (panneau, programme).
+    resume: Vec<(u64, String)>,
     branch_cache: HashMap<PathBuf, (Option<String>, f64)>,
     // --- éditeur ---
     open_file: Option<OpenFile>,
@@ -587,6 +592,7 @@ impl DevState {
             gemini_api: None,
             agent_busy_since: HashMap::new(),
             agent_wait: HashMap::new(),
+            resume: Vec::new(),
             tasks: None,
             branch_cache: HashMap::new(),
             open_file: None,
@@ -770,6 +776,23 @@ fn graph_button(ui: &mut egui::Ui, fg: Color32) -> egui::Response {
     }
     p.circle_stroke(Pos2::new(x1, y1), 2.2, s);
     resp
+}
+
+/// Nom de programme sans surprise (vient du fichier de session).
+fn safe_bin(b: &str) -> bool {
+    !b.is_empty() && b.len() <= 64 && !b.starts_with('-') && b.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// Commande qui relance un agent en reprenant sa dernière conversation dans ce dossier
+/// (options vérifiées sur chaque outil ; les autres sont simplement relancés).
+pub(super) fn resume_command(bin: &str) -> String {
+    match bin {
+        "claude" => "claude --continue".into(),
+        "codex" => "codex resume --last".into(),
+        "opencode" => "opencode --continue".into(),
+        "agy" => "agy --continue".into(),
+        other => other.to_string(),
+    }
 }
 
 /// Petit arc qui tourne : « au travail », sans texte.
@@ -1437,6 +1460,34 @@ impl NovaApp {
         }
     }
 
+    /// Agent qui tourne dans un panneau (pour la sauvegarde de session).
+    pub(super) fn dev_agent_of(&self, id: u64) -> Option<String> {
+        self.dev.pane_agent.get(&id).filter(|b| safe_bin(b)).cloned()
+    }
+
+    /// Panneau restauré où tournait un agent : reprise proposée ou automatique.
+    pub(super) fn dev_offer_resume(&mut self, id: u64, bin: &str) {
+        if !safe_bin(bin) {
+            return;
+        }
+        match self.config.dev_resume_agents {
+            crate::config::ResumeAgents::Off => {}
+            crate::config::ResumeAgents::Ask => self.dev.resume.push((id, bin.to_string())),
+            crate::config::ResumeAgents::Auto => self.dev_resume(id, bin),
+        }
+    }
+
+    /// Relance l'agent dans son panneau, en reprenant sa dernière conversation si possible.
+    fn dev_resume(&mut self, id: u64, bin: &str) {
+        // Seulement un programme réellement installé (le fichier de session n'est pas une commande).
+        if !safe_bin(bin) || platform::which(bin).is_none() {
+            return;
+        }
+        if let Some(p) = self.panes.get_mut(&id) {
+            p.write_input(format!("{}\r", resume_command(bin)).as_bytes());
+        }
+    }
+
     /// Nom court d'un panneau : agent, programme en cours, sinon le shell.
     pub(super) fn dev_pane_label(&self, id: u64) -> String {
         if let Some(bin) = self.dev.pane_agent.get(&id) {
@@ -1843,6 +1894,17 @@ impl NovaApp {
                 DevCmd::OpenFile(p) => self.open_target(Target::File { path: p, line: None, col: None }),
                 DevCmd::ViewFile(p) => self.dev_navigate(Some(p)),
                 DevCmd::OpenHistory => self.dev_open_history(),
+                DevCmd::Resume(which) => {
+                    let all = std::mem::take(&mut self.dev.resume);
+                    for (id, bin) in all {
+                        if which.is_none_or(|w| w == id) {
+                            self.dev_resume(id, &bin);
+                        } else {
+                            self.dev.resume.push((id, bin));
+                        }
+                    }
+                }
+                DevCmd::DismissResume => self.dev.resume.clear(),
                 DevCmd::CreatePr(root, sync) => self.dev_open_pr(root, sync),
                 DevCmd::AnswerAgent(id, keys) => {
                     // La question doit être toujours là (pas de touche envoyée « à l'aveugle »).
@@ -2536,6 +2598,35 @@ impl NovaApp {
                     .max_height((ui.available_height() - machine_h).max(40.0))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                    // Agents de la dernière session : un clic pour les reprendre.
+                    let offers: Vec<(u64, String)> = self.dev.resume.iter().filter(|(id, _)| self.panes.contains_key(id)).cloned().collect();
+                    if !offers.is_empty() {
+                        egui::Frame::NONE.fill(accent.gamma_multiply(0.10)).corner_radius(6).inner_margin(6).show(ui, |ui| {
+                            ui.label(egui::RichText::new(t("Agents de la dernière session")).small().strong().color(fg));
+                            for (id, bin) in &offers {
+                                ui.horizontal(|ui| {
+                                    let sp = self.dev.pane_space.get(id).map(|s| display_name(s)).unwrap_or_default();
+                                    let name = if sp.is_empty() { self.agent_name(bin) } else { format!("{} · {sp}", self.agent_name(bin)) };
+                                    let g = fit_text(ui, name, egui::FontId::proportional(12.0), fg, ui.available_width() - 80.0);
+                                    ui.label(g);
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button(t("Reprendre")).on_hover_text(resume_command(bin)).clicked() {
+                                            cmds.push(DevCmd::Resume(Some(*id)));
+                                        }
+                                    });
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                if offers.len() > 1 && ui.small_button(t("Tout reprendre")).clicked() {
+                                    cmds.push(DevCmd::Resume(None));
+                                }
+                                if ui.small_button(t("Ignorer")).clicked() {
+                                    cmds.push(DevCmd::DismissResume);
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
                     if running.is_empty() {
                         let msg = if agent_defs.is_empty() {
                             if self.dev.agents_rx.is_some() { t("Recherche des agents installés…") } else { t("Aucun agent d'IA trouvé sur cet ordinateur (Paramètres → Mode développeur pour en ajouter).") }

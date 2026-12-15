@@ -856,6 +856,15 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
         hint(ui, t("Colonne Changements : « ↑ Pousser » envoie vos commits, « ↓ Tirer » récupère ceux du dépôt distant sans jamais créer de fusion. Jamais de push forcé. Si un mot de passe est demandé, clic droit sur le bouton pour le faire dans un terminal."));
     });
     card(ui, t("Spaces et agents"), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(t("Au lancement, agents de la dernière session"));
+            egui::ComboBox::from_id_salt("dev_resume_agents").selected_text(config.dev_resume_agents.label()).show_ui(ui, |ui| {
+                for m in [crate::config::ResumeAgents::Off, crate::config::ResumeAgents::Ask, crate::config::ResumeAgents::Auto] {
+                    ui.selectable_value(&mut config.dev_resume_agents, m, m.label());
+                }
+            });
+        });
+        hint(ui, t("Avec la restauration de session : Claude Code (--continue), Codex (resume --last), OpenCode et Antigravity (--continue) reprennent leur dernière conversation ; les autres sont relancés."));
         ui.checkbox(&mut config.dev_agent_notify, t("Prévenir quand un agent a fini ou attend ma réponse"));
         hint(ui, t("Notification du bureau si NovaTerm est en arrière-plan, pastille sur l'onglet sinon."));
         ui.checkbox(&mut config.dev_agent_questions, t("Repérer les questions des agents et proposer des réponses rapides"));

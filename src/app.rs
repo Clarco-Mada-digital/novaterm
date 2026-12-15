@@ -778,6 +778,7 @@ impl NovaApp {
                     } else {
                         None
                     },
+                    agent: self.dev_agent_of(*id),
                 }
             }
             SplitTree::Split { dir, ratio, left, right } => Node::Split {
@@ -792,9 +793,12 @@ impl NovaApp {
     /// Crée les panneaux d'un nœud de disposition.
     fn node_to_tree(&mut self, node: &Node) -> Option<SplitTree> {
         match node {
-            Node::Leaf { cwd, command, content } => {
+            Node::Leaf { cwd, command, content, agent } => {
                 let dir = cwd.as_ref().map(PathBuf::from).filter(|p| p.is_dir()).or_else(|| self.start_cwd());
                 let id = self.spawn_pane(dir)?;
+                if let Some(bin) = agent {
+                    self.dev_offer_resume(id, bin);
+                }
                 if let Some(pane) = self.panes.get_mut(&id) {
                     if let Some(text) = content {
                         pane.inject_restored(text);

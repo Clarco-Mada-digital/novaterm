@@ -209,6 +209,26 @@ impl AutoSave {
     }
 }
 
+/// Reprise des agents d'IA d'une session restaurée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResumeAgents {
+    Off,
+    /// Proposée dans la colonne Agents (un clic pour reprendre).
+    Ask,
+    /// Relancés tout seuls (avec leur option « reprendre la conversation »).
+    Auto,
+}
+
+impl ResumeAgents {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => t("Non"),
+            Self::Ask => t("Me proposer de les reprendre"),
+            Self::Auto => t("Les reprendre automatiquement"),
+        }
+    }
+}
+
 /// Ce que les agents d'IA peuvent faire dans NovaTerm (serveur MCP `novaterm --mcp`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentControl {
@@ -354,6 +374,8 @@ pub struct Config {
     pub git_log_all: bool,
     /// Afficher le statut de la pull request de la branche (GitHub, via `gh`).
     pub dev_pr_status: bool,
+    /// Au lancement, reprendre les agents de la session restaurée.
+    pub dev_resume_agents: ResumeAgents,
     /// Repérer les questions des agents (autorisation, oui / non) et proposer des réponses rapides.
     pub dev_agent_questions: bool,
     /// Part de la hauteur pour la liste des fichiers modifiés (le reste : le diff).
@@ -633,6 +655,7 @@ impl Default for Config {
             dev_push_confirm: true,
             git_log_all: true,
             dev_pr_status: true,
+            dev_resume_agents: ResumeAgents::Ask,
             dev_agent_questions: true,
             dev_changes_split: 0.35,
             dev_left_split: 0.58,
