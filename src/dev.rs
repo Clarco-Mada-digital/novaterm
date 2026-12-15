@@ -19,6 +19,8 @@ use crate::editor::OpenFile;
 
 #[path = "dev_view.rs"]
 mod view;
+#[path = "git_history.rs"]
+mod history;
 use view::{is_image, is_markdown, ImageView};
 use crate::highlight;
 
@@ -378,6 +380,17 @@ struct SpacePicker {
     path_text: String,
 }
 
+/// Actions du mode développeur proposées dans la palette.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum DevPal {
+    History,
+}
+
+impl DevPal {
+    /// (action, libellé, mots-clés de recherche)
+    const ALL: &'static [(DevPal, &'static str, &'static str)] = &[(DevPal::History, "Historique git (graphe)", "historique git graphe commits branches log history stash remise")];
+}
+
 /// Actions décidées pendant le rendu, appliquées ensuite (emprunts).
 enum DevCmd {
     ActivateSpace(PathBuf),
@@ -404,6 +417,8 @@ enum DevCmd {
     FocusPane(u64),
     /// Réponse rapide à la question d'un agent : touches envoyées à son terminal.
     AnswerAgent(u64, String),
+    /// Fenêtre de l'historique git (graphe).
+    OpenHistory,
     OpenFile(PathBuf),
     /// Ouvre le fichier dans l'éditeur de la colonne de droite.
     ViewFile(PathBuf),
@@ -483,6 +498,8 @@ pub(super) struct DevState {
     open_error: Option<(PathBuf, String)>,
     /// Image affichée dans la colonne de droite (à la place de l'éditeur).
     image: Option<ImageView>,
+    /// Fenêtre « Historique » (graphe git).
+    history: Option<history::History>,
     md_cache: egui_commonmark::CommonMarkCache,
     /// Navigation en attente (fichier modifié non enregistré) : None dedans = retour à la liste.
     pending_nav: Option<Option<PathBuf>>,
@@ -567,6 +584,7 @@ impl DevState {
             open_file: None,
             open_error: None,
             image: None,
+            history: None,
             md_cache: Default::default(),
             pending_nav: None,
             hl_cache: None,
@@ -721,6 +739,26 @@ fn fit_text(ui: &egui::Ui, text: impl Into<String>, font: egui::FontId, color: C
     let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(1.0));
     ui.fonts(|f| f.layout_job(job))
+}
+
+/// Bouton plat dessiné : trois commits et une branche (icône « historique »).
+fn graph_button(ui: &mut egui::Ui, fg: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+    let col = if resp.hovered() { fg } else { fg.gamma_multiply(0.7) };
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 4.0, fg.gamma_multiply(0.08));
+    }
+    let p = ui.painter();
+    let s = Stroke::new(1.4, col);
+    let (x0, x1) = (rect.left() + 7.0, rect.left() + 13.5);
+    let (y0, y1, y2) = (rect.top() + 4.5, rect.center().y, rect.bottom() - 4.5);
+    p.line_segment([Pos2::new(x0, y0), Pos2::new(x0, y2)], s);
+    p.add(egui::epaint::CubicBezierShape::from_points_stroke([Pos2::new(x0, y2 - 2.0), Pos2::new(x0, y1), Pos2::new(x1, y1 + 1.0), Pos2::new(x1, y1)], false, Color32::TRANSPARENT, s));
+    for c in [Pos2::new(x0, y0), Pos2::new(x0, y2)] {
+        p.circle_filled(c, 2.2, col);
+    }
+    p.circle_stroke(Pos2::new(x1, y1), 2.2, s);
+    resp
 }
 
 /// Petit arc qui tourne : « au travail », sans texte.
@@ -1474,10 +1512,21 @@ impl NovaApp {
         self.dev.file_index_rx = Some(rx);
     }
 
+    pub(super) fn dev_palette_run(&mut self, a: DevPal) {
+        match a {
+            DevPal::History => self.dev_open_history(),
+        }
+    }
+
     /// Éléments de la palette propres au mode développeur.
     pub(super) fn dev_palette_items(&self, query: &str) -> Vec<(PaletteItem, String, String)> {
         let q = query.trim().to_lowercase();
         let mut out = Vec::new();
+        for (a, label, keys) in DevPal::ALL {
+            if fuzzy_match(&q, &format!("{} {keys}", t(label).to_lowercase())) {
+                out.push((PaletteItem::Dev(*a), t(label).to_string(), t("Mode développeur").to_string()));
+            }
+        }
         for (path, _) in self.dev_spaces() {
             let name = display_name(&path);
             if fuzzy_match(&q, &format!("{name} space projet")) {
@@ -1782,6 +1831,7 @@ impl NovaApp {
                 }
                 DevCmd::OpenFile(p) => self.open_target(Target::File { path: p, line: None, col: None }),
                 DevCmd::ViewFile(p) => self.dev_navigate(Some(p)),
+                DevCmd::OpenHistory => self.dev_open_history(),
                 DevCmd::AnswerAgent(id, keys) => {
                     // La question doit être toujours là (pas de touche envoyée « à l'aveugle »).
                     if self.dev.agent_wait.get(&id).is_some_and(|(_, q)| q.as_ref().is_some_and(|q| q.choices.iter().any(|c| c.keys == keys))) {
@@ -2256,6 +2306,7 @@ impl NovaApp {
             self.render_dev_right(ctx, time, space.as_deref(), &mut cmds);
         }
         self.render_space_picker(ctx, &mut cmds);
+        self.render_history(ctx);
         // Éditeur masqué (autre vue, colonne fermée) : c'est aussi le quitter.
         if !std::mem::take(&mut self.dev.editor_drawn) && std::mem::take(&mut self.dev.editor_had_focus) && self.config.editor_autosave == crate::config::AutoSave::FocusLost {
             cmds.push(DevCmd::AutoSave);
@@ -2632,6 +2683,9 @@ impl NovaApp {
                         if flat_button(ui, "⟳", fg).on_hover_text(t("Actualiser")).clicked() {
                             cmds.push(DevCmd::RefreshGit);
                             self.dev.tasks = None;
+                        }
+                        if space.is_some_and(|r| r.join(".git").exists()) && graph_button(ui, fg).on_hover_text(t("Historique git : graphe des commits et des branches")).clicked() {
+                            cmds.push(DevCmd::OpenHistory);
                         }
                         if let Some(root) = space {
                             let stale = self.dev.tasks.as_ref().is_none_or(|(r, at, _)| r != root || time - at > 10.0);
@@ -3498,37 +3552,7 @@ impl NovaApp {
                 ui.add(egui::Label::new(egui::RichText::new(path.as_str()).small().monospace().color(dim)).truncate());
             });
             let diff_h = (ui.available_height() - commit_h).max(40.0);
-            let row_h = 17.0;
-            let add_bg = green.gamma_multiply(0.14);
-            let del_bg = red.gamma_multiply(0.14);
-            egui::ScrollArea::both().id_salt("dev_diff").max_height(diff_h).auto_shrink([false, false]).show_rows(ui, row_h, lines.len(), |ui, range| {
-                for l in &lines[range] {
-                    let (num, text, color, bg) = match l {
-                        DiffLine::Hunk(h) => (None, h.as_str(), rgb(self.theme.ansi[6]), Color32::TRANSPARENT),
-                        DiffLine::Add(n, s) => (*n, s.as_str(), fg, add_bg),
-                        DiffLine::Del(n, s) => (*n, s.as_str(), fg.gamma_multiply(0.8), del_bg),
-                        DiffLine::Ctx(n, s) => (*n, s.as_str(), fg.gamma_multiply(0.75), Color32::TRANSPARENT),
-                    };
-                    let font = egui::FontId::monospace(12.0);
-                    let galley = ui.painter().layout_no_wrap(text.replace('\t', "    "), font.clone(), color);
-                    let w = (galley.size().x + 52.0).max(ui.available_width());
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
-                    let painter = ui.painter();
-                    if bg != Color32::TRANSPARENT {
-                        painter.rect_filled(rect, 0.0, bg);
-                    }
-                    if let Some(n) = num {
-                        painter.text(Pos2::new(rect.left() + 38.0, rect.center().y), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::monospace(10.5), dim);
-                    }
-                    let sign = match l {
-                        DiffLine::Add(..) => "+",
-                        DiffLine::Del(..) => "-",
-                        _ => "",
-                    };
-                    painter.text(Pos2::new(rect.left() + 41.0, rect.center().y), egui::Align2::LEFT_CENTER, sign, font, color);
-                    painter.galley(Pos2::new(rect.left() + 50.0, rect.center().y - galley.size().y / 2.0), galley, color);
-                }
-            });
+            history::show_diff(ui, &self.theme, lines, "dev_diff", diff_h);
         } else {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(t("Cliquez sur un fichier pour voir ses modifications.")).small().color(dim));

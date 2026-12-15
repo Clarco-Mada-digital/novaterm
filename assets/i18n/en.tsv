@@ -1078,3 +1078,44 @@ Aller au terminal de l'agent pour répondre	Go to the agent's terminal to reply
 Repérer les questions des agents et proposer des réponses rapides	Detect agent questions and offer quick replies
 Demande d'autorisation, oui / non, question en fin de réponse : l'agent passe en orange avec « ? » et des boutons de réponse dans la colonne Agents. Rien n'est envoyé sans votre clic.	Permission request, yes / no, question at the end of a reply: the agent turns orange with "?" and reply buttons in the Agents column. Nothing is sent without your click.
 Oui	Yes
+il y a {}	{} ago
+Aucun projet actif	No active project
+Fait	Done
+Historique — {}	History — {}
+(détaché)	(detached)
+Branche : {}  ▾	Branch: {}  ▾
+Changer de branche	Switch branch
+Branches distantes (crée une branche locale qui la suit)	Remote branches (creates a local branch tracking it)
+Si vos changements non commités gênent, git refuse : mettez-les de côté d'abord	If your uncommitted changes get in the way, git refuses: stash them first
+Remises ({})  ▾	Stashes ({})  ▾
+Mettre de côté mes changements	Stash my changes
+Reprendre	Restore
+git stash pop : réapplique et retire de la liste (gardée en cas de conflit)	git stash pop: reapplies and removes it from the list (kept on conflict)
+Supprimer cette remise (demande confirmation)	Delete this stash (asks for confirmation)
+Toutes les branches	All branches
+Sinon : seulement l'historique de la branche courante	Otherwise: only the current branch's history
+Filtrer : message, auteur, empreinte	Filter: message, author, hash
+Relire	Reload
+Aucun commit pour l'instant.	No commits yet.
+Plus de commits…	More commits…
+Copier l'empreinte ({})	Copy hash ({})
+Copier le message	Copy message
+Dans un terminal (vous gardez la main) :	In a terminal (you stay in control):
+Annuler ce commit (revert)	Revert this commit
+Revert	Revert
+Appliquer sur la branche courante (cherry-pick)	Apply to the current branch (cherry-pick)
+Cherry-pick	Cherry-pick
+Se placer sur ce commit (détaché)	Check out this commit (detached)
+Checkout	Checkout
+Cliquez sur un commit pour voir son contenu.	Click a commit to see its contents.
+Copier l'empreinte complète	Copy full hash
+Aller au parent	Go to parent
+nouvelle-branche	new-branch
+Créer une branche ici	Create a branch here
+git branch <nom> <commit> : vous restez sur la branche courante	git branch <name> <commit>: you stay on the current branch
+{} fichier(s) · +{} −{}	{} file(s) · +{} −{}
+Copié	Copied
+Historique git : graphe des commits et des branches	Git history: graph of commits and branches
+« {} — {} » sera supprimée. Les changements qu'elle contient seront perdus.	"{} — {}" will be deleted. The changes it holds will be lost.
+Supprimer cette remise ?	Delete this stash?
+Historique git (graphe)	Git history (graph)

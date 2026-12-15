@@ -350,6 +350,8 @@ pub struct Config {
     pub dev_agent_notify: bool,
     /// Demander confirmation avant d'envoyer des commits (git push).
     pub dev_push_confirm: bool,
+    /// Historique : toutes les branches (sinon la branche courante).
+    pub git_log_all: bool,
     /// Repérer les questions des agents (autorisation, oui / non) et proposer des réponses rapides.
     pub dev_agent_questions: bool,
     /// Part de la hauteur pour la liste des fichiers modifiés (le reste : le diff).
@@ -627,6 +629,7 @@ impl Default for Config {
             dev_right_changes: false,
             dev_agent_notify: true,
             dev_push_confirm: true,
+            git_log_all: true,
             dev_agent_questions: true,
             dev_changes_split: 0.35,
             dev_left_split: 0.58,

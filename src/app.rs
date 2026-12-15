@@ -93,6 +93,8 @@ enum PaletteItem {
     File(PathBuf),
     Space(PathBuf),
     Run(String),
+    /// Action du mode développeur (historique git…).
+    Dev(dev::DevPal),
 }
 
 struct Toast {
@@ -241,6 +243,8 @@ enum ConfirmKind {
     Discard(PathBuf, String, char),
     /// Envoyer les commits de la branche vers le dépôt distant.
     Push(PathBuf, dev::SyncInfo),
+    /// Supprimer une remise (stash) : (dépôt, nom, message).
+    DropStash(PathBuf, String, String),
 }
 
 struct Confirm {
@@ -1413,6 +1417,11 @@ impl NovaApp {
                 },
                 t("Annuler les modifications"),
             ),
+            ConfirmKind::DropStash(_, name, msg) => (
+                "Supprimer cette remise ?",
+                crate::i18n::tf("« {} — {} » sera supprimée. Les changements qu'elle contient seront perdus.", &[name, msg]),
+                t("Supprimer"),
+            ),
             ConfirmKind::Push(_, s) => (
                 "Pousser vers le dépôt distant ?",
                 if s.upstream.is_some() {
@@ -1493,6 +1502,7 @@ impl NovaApp {
                 self.dev_refresh();
             }
             ConfirmKind::Push(root, sync) => self.dev_push(root, &sync),
+            ConfirmKind::DropStash(root, name, _) => self.dev_drop_stash(root, name),
         }
     }
 
@@ -3283,6 +3293,7 @@ impl NovaApp {
             }
             PaletteItem::File(p) => self.dev_open_path(p),
             PaletteItem::Space(p) => self.dev_activate_space(p),
+            PaletteItem::Dev(a) => self.dev_palette_run(a),
             PaletteItem::Run(cmd) => {
                 if let Some(id) = self.focused_id() {
                     self.insert_command(id, &cmd, true);
@@ -4972,7 +4983,7 @@ impl eframe::App for NovaApp {
         let in_history = self.history_popup.is_some();
         let in_rename = self.rename.is_some();
         let in_ai = self.ai.is_some() && !in_palette;
-        let modal = self.confirm.is_some() || self.agent_asking();
+        let modal = self.confirm.is_some() || self.agent_asking() || self.dev_history_open();
 
         let mut kept = Vec::with_capacity(raw.events.len());
         // egui-winit émet `Text` juste après le `Key` correspondant : si la touche a servi
