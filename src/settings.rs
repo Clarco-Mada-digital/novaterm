@@ -851,6 +851,8 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
     });
     card(ui, t("Git"), |ui| {
         ui.checkbox(&mut config.dev_push_confirm, t("Demander confirmation avant de pousser (git push)"));
+        ui.checkbox(&mut config.dev_pr_status, t("Afficher le statut de la pull request (vérifications CI, revue)"));
+        hint(ui, t("Avec « gh » (GitHub CLI) installé et connecté : « Créer une PR » après avoir poussé, puis « ● PR #n » coloré selon la CI. Sans gh, la page de création s'ouvre dans le navigateur."));
         hint(ui, t("Colonne Changements : « ↑ Pousser » envoie vos commits, « ↓ Tirer » récupère ceux du dépôt distant sans jamais créer de fusion. Jamais de push forcé. Si un mot de passe est demandé, clic droit sur le bouton pour le faire dans un terminal."));
     });
     card(ui, t("Spaces et agents"), |ui| {

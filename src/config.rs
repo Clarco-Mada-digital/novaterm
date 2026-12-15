@@ -352,6 +352,8 @@ pub struct Config {
     pub dev_push_confirm: bool,
     /// Historique : toutes les branches (sinon la branche courante).
     pub git_log_all: bool,
+    /// Afficher le statut de la pull request de la branche (GitHub, via `gh`).
+    pub dev_pr_status: bool,
     /// Repérer les questions des agents (autorisation, oui / non) et proposer des réponses rapides.
     pub dev_agent_questions: bool,
     /// Part de la hauteur pour la liste des fichiers modifiés (le reste : le diff).
@@ -630,6 +632,7 @@ impl Default for Config {
             dev_agent_notify: true,
             dev_push_confirm: true,
             git_log_all: true,
+            dev_pr_status: true,
             dev_agent_questions: true,
             dev_changes_split: 0.35,
             dev_left_split: 0.58,

@@ -1119,3 +1119,34 @@ Historique git : graphe des commits et des branches	Git history: graph of commit
 « {} — {} » sera supprimée. Les changements qu'elle contient seront perdus.	"{} — {}" will be deleted. The changes it holds will be lost.
 Supprimer cette remise ?	Delete this stash?
 Historique git (graphe)	Git history (graph)
+Page de création ouverte dans le navigateur (installez « gh » pour créer la PR depuis NovaTerm)	Creation page opened in the browser (install "gh" to create the PR from NovaTerm)
+Dépôt distant non reconnu : installez « gh » (GitHub CLI) pour créer une PR	Unrecognized remote: install "gh" (GitHub CLI) to create a PR
+Nouvelle pull request — {}	New pull request — {}
+{} →	{} →
+Brouillon	Draft
+Description (Markdown)	Description (Markdown)
+Rédaction…	Writing…
+✨ Rédiger avec l'IA ({})	✨ Write with AI ({})
+Envoie la liste des commits et des fichiers modifiés (pas le code) à l'assistant IA	Sends the list of commits and changed files (not the code) to the AI assistant
+Ce qui serait envoyé à l'IA	What would be sent to the AI
+Création…	Creating…
+Créer la pull request	Create pull request
+gh pr create : la PR sera visible par tous ceux qui ont accès au dépôt	gh pr create: the PR will be visible to everyone with access to the repository
+Ouvrir dans le navigateur	Open in browser
+gh est introuvable	gh not found
+Pull request créée : {}	Pull request created: {}
+fusionnée	merged
+fermée	closed
+{} vérification(s) en échec	{} check(s) failing
+{} vérification(s) en cours	{} check(s) running
+vérifications réussies	checks passed
+ouverte	open
+ · approuvée	 · approved
+ · changements demandés	 · changes requested
+ · revue demandée	 · review requested
+ · brouillon	 · draft
+Titre et description (rédaction possible par l'IA), branche cible, brouillon	Title and description (AI can write them), target branch, draft
+Ouvre la page de création dans le navigateur (installez « gh » pour le faire depuis NovaTerm)	Opens the creation page in the browser (install "gh" to do it from NovaTerm)
+Créer une PR	Create a PR
+Afficher le statut de la pull request (vérifications CI, revue)	Show the pull request status (CI checks, review)
+Avec « gh » (GitHub CLI) installé et connecté : « Créer une PR » après avoir poussé, puis « ● PR #n » coloré selon la CI. Sans gh, la page de création s'ouvre dans le navigateur.	With "gh" (GitHub CLI) installed and logged in: "Create a PR" after pushing, then "● PR #n" colored by CI. Without gh, the creation page opens in the browser.

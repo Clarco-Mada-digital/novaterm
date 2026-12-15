@@ -21,6 +21,8 @@ use crate::editor::OpenFile;
 mod view;
 #[path = "git_history.rs"]
 mod history;
+#[path = "git_pr.rs"]
+mod pr;
 use view::{is_image, is_markdown, ImageView};
 use crate::highlight;
 
@@ -419,6 +421,8 @@ enum DevCmd {
     AnswerAgent(u64, String),
     /// Fenêtre de l'historique git (graphe).
     OpenHistory,
+    /// Créer une pull request pour la branche (fenêtre, ou page web sans `gh`).
+    CreatePr(PathBuf, SyncInfo),
     OpenFile(PathBuf),
     /// Ouvre le fichier dans l'éditeur de la colonne de droite.
     ViewFile(PathBuf),
@@ -500,6 +504,10 @@ pub(super) struct DevState {
     image: Option<ImageView>,
     /// Fenêtre « Historique » (graphe git).
     history: Option<history::History>,
+    /// `gh` (GitHub CLI) installé (cherché une fois).
+    gh: Option<bool>,
+    pr: pr::PrWatch,
+    pr_dialog: Option<pr::PrDialog>,
     md_cache: egui_commonmark::CommonMarkCache,
     /// Navigation en attente (fichier modifié non enregistré) : None dedans = retour à la liste.
     pending_nav: Option<Option<PathBuf>>,
@@ -585,6 +593,9 @@ impl DevState {
             open_error: None,
             image: None,
             history: None,
+            gh: None,
+            pr: Default::default(),
+            pr_dialog: None,
             md_cache: Default::default(),
             pending_nav: None,
             hl_cache: None,
@@ -1832,6 +1843,7 @@ impl NovaApp {
                 DevCmd::OpenFile(p) => self.open_target(Target::File { path: p, line: None, col: None }),
                 DevCmd::ViewFile(p) => self.dev_navigate(Some(p)),
                 DevCmd::OpenHistory => self.dev_open_history(),
+                DevCmd::CreatePr(root, sync) => self.dev_open_pr(root, sync),
                 DevCmd::AnswerAgent(id, keys) => {
                     // La question doit être toujours là (pas de touche envoyée « à l'aveugle »).
                     if self.dev.agent_wait.get(&id).is_some_and(|(_, q)| q.as_ref().is_some_and(|q| q.choices.iter().any(|c| c.keys == keys))) {
@@ -2250,6 +2262,7 @@ impl NovaApp {
                 self.dev.sync_rx = None;
                 match res {
                     Ok(out) => {
+                        self.dev.pr.at = -1000.0;
                         let s = sync_summary(&out);
                         let msg = if push { t("Commits envoyés") } else { t("Branche à jour") };
                         self.toast(if s.is_empty() { msg.to_string() } else { format!("{msg} : {}", truncate(&s, 80)) });
@@ -2307,6 +2320,7 @@ impl NovaApp {
         }
         self.render_space_picker(ctx, &mut cmds);
         self.render_history(ctx);
+        self.render_pr_dialog(ctx);
         // Éditeur masqué (autre vue, colonne fermée) : c'est aussi le quitter.
         if !std::mem::take(&mut self.dev.editor_drawn) && std::mem::take(&mut self.dev.editor_had_focus) && self.config.editor_autosave == crate::config::AutoSave::FocusLost {
             cmds.push(DevCmd::AutoSave);
@@ -3439,6 +3453,10 @@ impl NovaApp {
             });
         });
         if let Some(sync) = &st.sync {
+            if sync.upstream.is_some() {
+                let time = ui.input(|i| i.time);
+                self.dev_pr_poll(time, &st.root, &sync.branch, false);
+            }
             self.render_sync(ui, &st.root, sync, cmds);
         }
         if st.changes.is_empty() {
@@ -3660,6 +3678,35 @@ impl NovaApp {
             }
             if busy.is_some() {
                 ui.spinner();
+            }
+            // Pull request : statut si elle existe, sinon bouton pour la créer.
+            let pr = self.dev.pr.info.clone().filter(|_| sync.upstream.is_some());
+            if let Some(pr) = pr {
+                let (color, state) = match pr.state.as_str() {
+                    "MERGED" => (rgb(self.theme.ansi[5]), t("fusionnée").to_string()),
+                    "CLOSED" => (dim, t("fermée").to_string()),
+                    _ if pr.failed > 0 => (rgb(self.theme.ansi[1]), crate::i18n::tf("{} vérification(s) en échec", &[&pr.failed])),
+                    _ if pr.pending > 0 => (rgb(self.theme.ansi[3]), crate::i18n::tf("{} vérification(s) en cours", &[&pr.pending])),
+                    _ if pr.passed > 0 => (rgb(self.theme.ansi[2]), t("vérifications réussies").to_string()),
+                    _ => (fg, t("ouverte").to_string()),
+                };
+                let review = match pr.review.as_str() {
+                    "APPROVED" => t(" · approuvée"),
+                    "CHANGES_REQUESTED" => t(" · changements demandés"),
+                    "REVIEW_REQUIRED" => t(" · revue demandée"),
+                    _ => "",
+                };
+                let draft = if pr.draft { t(" · brouillon") } else { "" };
+                let label = egui::RichText::new(format!("● PR #{}", pr.number)).small().color(color);
+                if ui.add(egui::Button::new(label).frame(false)).on_hover_text(format!("{state}{review}{draft}\n{}", pr.url)).clicked() {
+                    open_external(&pr.url);
+                }
+            } else if sync.upstream.is_some() && sync.ahead == 0 && !matches!(sync.branch.as_str(), "main" | "master" | "trunk" | "develop") {
+                let gh = self.has_gh();
+                let tip = if gh { t("Titre et description (rédaction possible par l'IA), branche cible, brouillon") } else { t("Ouvre la page de création dans le navigateur (installez « gh » pour le faire depuis NovaTerm)") };
+                if ui.small_button(t("Créer une PR")).on_hover_text(tip).clicked() {
+                    cmds.push(DevCmd::CreatePr(root.to_path_buf(), sync.clone()));
+                }
             }
             ui.add(egui::Label::new(egui::RichText::new(format!("→ {}", sync.target())).small().color(dim)).truncate());
         });
