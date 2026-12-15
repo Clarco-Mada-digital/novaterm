@@ -404,6 +404,8 @@ pub struct Config {
     pub dev_project_file: bool,
     /// Fichiers de projet acceptés (empreinte : dossier + contenu).
     pub trusted_projects: Vec<String>,
+    /// Agents cochés la dernière fois pour « une demande à plusieurs agents ».
+    pub dev_fanout_agents: Vec<String>,
     /// Repérer les questions des agents (autorisation, oui / non) et proposer des réponses rapides.
     pub dev_agent_questions: bool,
     /// Part de la hauteur pour la liste des fichiers modifiés (le reste : le diff).
@@ -688,6 +690,7 @@ impl Default for Config {
             dev_resume_custom: String::new(),
             dev_project_file: true,
             trusted_projects: Vec::new(),
+            dev_fanout_agents: Vec::new(),
             dev_agent_questions: true,
             dev_changes_split: 0.35,
             dev_left_split: 0.58,

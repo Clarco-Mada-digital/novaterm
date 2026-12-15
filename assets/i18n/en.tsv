@@ -1218,3 +1218,28 @@ Commits et fichiers changés, puis fusionner (conflits compris) ou jeter	Commits
 Jeter cette copie isolée ?	Discard this isolated copy?
 La copie et la branche « {} » seront supprimées : {} commit(s) non fusionné(s) et {} changement(s) non commité(s) seront perdus.	The copy and branch "{}" will be deleted: {} unmerged commit(s) and {} uncommitted change(s) will be lost.
 Jeter	Discard
+Demande refusée : caractères de contrôle	Request rejected: control characters
+{} : copie isolée impossible ({})	{}: isolated copy failed ({})
+Demande envoyée à {} agent(s) — comparez dans « Comparer les agents »	Request sent to {} agent(s) — compare in "Compare agents"
+Comparer les agents	Compare agents
+? attend votre réponse	? waiting for your reply
+au travail	working
+terminé (onglet fermé)	finished (tab closed)
+au repos	idle
+Revoir…	Review…
+Diff complet, puis fusionner ce résultat ou le jeter	Full diff, then merge this result or discard it
+Gardez le meilleur résultat avec « Revoir… → Fusionner », puis jetez les autres copies.	Keep the best result with "Review… → Merge", then discard the other copies.
+Une demande, plusieurs agents	One request, several agents
+Projet : {}	Project: {}
+Ce que les agents doivent faire…	What the agents should do…
+Agents :	Agents:
+Cet agent ne sait pas recevoir une demande au lancement	This agent cannot take a request at launch
+Aucun agent d'IA trouvé sur cet ordinateur	No AI agent found on this computer
+Chacun dans sa copie isolée (recommandé)	Each in its own isolated copy (recommended)
+Une branche et un dossier par agent (git worktree) : ils ne se gênent pas, et vous comparez puis gardez le meilleur	One branch and folder per agent (git worktree): they don't get in each other's way, and you compare then keep the best
+Seulement dans un dépôt git	Only in a git repository
+⚠ Sans copie isolée, les agents modifient les mêmes fichiers en même temps.	⚠ Without isolated copies, the agents edit the same files at the same time.
+Envoyer à {} agent(s)	Send to {} agent(s)
+Une demande à plusieurs agents…	One request to several agents…
+Chacun dans sa copie isolée, puis comparez et gardez le meilleur	Each in its own isolated copy, then compare and keep the best
+Une demande à plusieurs agents	One request to several agents

@@ -27,6 +27,8 @@ mod pr;
 mod project;
 #[path = "dev_review.rs"]
 mod review;
+#[path = "dev_fanout.rs"]
+mod fanout;
 use view::{is_image, is_markdown, ImageView};
 use crate::highlight;
 
@@ -390,6 +392,8 @@ struct SpacePicker {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum DevPal {
     History,
+    Fanout,
+    Compare,
     Workspace,
     CreateProjectFile,
 }
@@ -398,6 +402,8 @@ impl DevPal {
     /// (action, libellé, mots-clés de recherche)
     const ALL: &'static [(DevPal, &'static str, &'static str)] = &[
         (DevPal::History, "Historique git (graphe)", "historique git graphe commits branches log history stash remise"),
+        (DevPal::Fanout, "Une demande à plusieurs agents", "agents plusieurs comparer demande fanout claude codex gemini"),
+        (DevPal::Compare, "Comparer les agents", "agents comparer résultats copies"),
         (DevPal::Workspace, "Ouvrir l'espace de travail du projet", "workspace espace travail projet novaterm.toml onglets"),
         (DevPal::CreateProjectFile, "Créer .novaterm.toml", "workspace espace travail projet novaterm.toml fichier créer"),
     ];
@@ -439,6 +445,9 @@ enum DevCmd {
     CreateProjectFile(PathBuf),
     /// Revoir le travail d'une copie isolée (puis fusionner ou jeter).
     Review(PathBuf),
+    /// Une demande à plusieurs agents (fenêtre), comparaison des résultats.
+    Fanout,
+    Compare,
     /// Créer une pull request pour la branche (fenêtre, ou page web sans `gh`).
     CreatePr(PathBuf, SyncInfo),
     OpenFile(PathBuf),
@@ -532,6 +541,10 @@ pub(super) struct DevState {
     ws_launched: Option<(PathBuf, f64)>,
     /// Fenêtre de revue d'une copie isolée.
     review: Option<review::Review>,
+    fanout_form: Option<fanout::FanoutForm>,
+    /// Dernière demande envoyée à plusieurs agents, et sa fenêtre de comparaison.
+    fanout: Option<fanout::Fanout>,
+    fanout_compare: bool,
     md_cache: egui_commonmark::CommonMarkCache,
     /// Navigation en attente (fichier modifié non enregistré) : None dedans = retour à la liste.
     pending_nav: Option<Option<PathBuf>>,
@@ -624,6 +637,9 @@ impl DevState {
             project: None,
             ws_launched: None,
             review: None,
+            fanout_form: None,
+            fanout: None,
+            fanout_compare: false,
             md_cache: Default::default(),
             pending_nav: None,
             hl_cache: None,
@@ -1626,6 +1642,8 @@ impl NovaApp {
     pub(super) fn dev_palette_run(&mut self, a: DevPal) {
         match a {
             DevPal::History => self.dev_open_history(),
+            DevPal::Fanout => self.dev_open_fanout(),
+            DevPal::Compare => self.dev.fanout_compare = self.dev.fanout.is_some(),
             DevPal::Workspace | DevPal::CreateProjectFile => {
                 let Some(root) = self.active_space() else {
                     self.toast(t("Aucun projet actif"));
@@ -1968,6 +1986,8 @@ impl NovaApp {
                 DevCmd::OpenWorkspace(root) => self.dev_open_workspace(root),
                 DevCmd::CreateProjectFile(root) => self.dev_create_project_file(root),
                 DevCmd::Review(wt) => self.dev_open_review(wt),
+                DevCmd::Fanout => self.dev_open_fanout(),
+                DevCmd::Compare => self.dev.fanout_compare = self.dev.fanout.is_some(),
                 DevCmd::CreatePr(root, sync) => self.dev_open_pr(root, sync),
                 DevCmd::AnswerAgent(id, keys) => {
                     // La question doit être toujours là (pas de touche envoyée « à l'aveugle »).
@@ -2447,6 +2467,7 @@ impl NovaApp {
         self.render_history(ctx);
         self.render_pr_dialog(ctx);
         self.render_review(ctx);
+        self.render_fanout(ctx, time);
         // Éditeur masqué (autre vue, colonne fermée) : c'est aussi le quitter.
         if !std::mem::take(&mut self.dev.editor_drawn) && std::mem::take(&mut self.dev.editor_had_focus) && self.config.editor_autosave == crate::config::AutoSave::FocusLost {
             cmds.push(DevCmd::AutoSave);
@@ -2496,6 +2517,7 @@ impl NovaApp {
         }
         let focused = self.focused_id();
         let ask_color = rgb(self.theme.ansi[3]);
+        let fanout_active = self.dev.fanout.is_some();
         let new_dir = self.dev_new_tab_dir();
         let palette_key = self.bindings.first_shortcut(Action::CommandPalette);
         let mut left_dy = 0.0;
@@ -2688,6 +2710,15 @@ impl NovaApp {
                         ui.menu_button(egui::RichText::new("+").color(fg), |ui| {
                             rescan = true;
                             agent_menu(ui, &agent_defs, new_dir.as_ref(), cmds);
+                            ui.separator();
+                            if ui.button(t("Une demande à plusieurs agents…")).on_hover_text(t("Chacun dans sa copie isolée, puis comparez et gardez le meilleur")).clicked() {
+                                cmds.push(DevCmd::Fanout);
+                                ui.close_menu();
+                            }
+                            if fanout_active && ui.button(t("Comparer les agents")).clicked() {
+                                cmds.push(DevCmd::Compare);
+                                ui.close_menu();
+                            }
                         })
                         .response
                         .on_hover_text(t("Lancer un agent d'IA dans ce Space"));
