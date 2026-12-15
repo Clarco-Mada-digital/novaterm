@@ -7,8 +7,8 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Wall {
-    /// Texte de l'écran de chaque panneau, relu seulement s'il a changé.
-    cache: HashMap<u64, (std::time::Instant, String)>,
+    /// Écran de chaque panneau : (sortie vue, moment de la lecture, texte).
+    cache: HashMap<u64, (std::time::Instant, std::time::Instant, String)>,
 }
 
 impl NovaApp {
@@ -30,6 +30,16 @@ impl NovaApp {
             }
         }
         v.sort_by_key(|(id, _)| *id);
+        // Même agent lancé plusieurs fois : « Codex #1 », « Codex #2 »…
+        let names: Vec<String> = v.iter().map(|(_, n)| n.clone()).collect();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for (_, n) in v.iter_mut() {
+            if names.iter().filter(|x| *x == n).count() > 1 {
+                let k = seen.entry(n.clone()).or_insert(0);
+                *k += 1;
+                *n = format!("{n} #{k}");
+            }
+        }
         v
     }
 
@@ -43,8 +53,10 @@ impl NovaApp {
             w.cache.retain(|id, _| panes.iter().any(|(p, _)| p == id));
             for (id, _) in &panes {
                 let Some(p) = self.panes.get(id) else { continue };
-                if w.cache.get(id).is_none_or(|(at, _)| *at != p.last_output) {
-                    w.cache.insert(*id, (p.last_output, p.screen_text()));
+                // Relu au plus 4 fois par seconde : un agent bavard ne fait pas tourner le mur à plein.
+                let stale = w.cache.get(id).is_none_or(|(at, read, _)| *at != p.last_output && read.elapsed() >= Duration::from_millis(250));
+                if stale {
+                    w.cache.insert(*id, (p.last_output, std::time::Instant::now(), p.screen_text()));
                 }
             }
         }
@@ -117,7 +129,7 @@ impl NovaApp {
                     let font = egui::FontId::monospace((tile.y / 32.0).clamp(9.0, 12.0));
                     let line_h = ui.fonts(|f| f.row_height(&font));
                     let max_lines = ((body.height() / line_h).floor() as usize).max(1);
-                    let text = wall.and_then(|w| w.cache.get(id)).map(|(_, s)| s.as_str()).unwrap_or("");
+                    let text = wall.and_then(|w| w.cache.get(id)).map(|(_, _, s)| s.as_str()).unwrap_or("");
                     let lines: Vec<&str> = text.lines().collect();
                     let start = lines.len().saturating_sub(max_lines);
                     let clip = painter.with_clip_rect(body);
