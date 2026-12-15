@@ -79,6 +79,11 @@ impl NovaApp {
 
     pub(super) fn dev_launch_fanout(&mut self, form: FanoutForm) {
         let cmd_shell = self.shell_is_cmd();
+        // cmd développe %VAR% et !VAR! même entre guillemets.
+        if cmd_shell && form.prompt.contains(['%', '!', '"']) {
+            self.toast(t("Avec cmd, la demande ne peut contenir ni %, ni !, ni guillemet (utilisez PowerShell)"));
+            return;
+        }
         let Some(quoted) = shell_quote(form.prompt.trim(), cmd_shell) else {
             self.toast(t("Demande refusée : caractères de contrôle"));
             return;

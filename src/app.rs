@@ -342,6 +342,7 @@ pub struct NovaApp {
     /// Partage en lecture seule en cours.
     share: Option<crate::share::Share>,
     share_seen: Option<std::time::Instant>,
+    share_read: std::time::Instant,
     share_dialog: Option<share_ui::ShareDialog>,
     share_window: bool,
     applied_decorations: bool,
@@ -680,6 +681,7 @@ impl NovaApp {
             presenting: None,
             share: None,
             share_seen: None,
+            share_read: std::time::Instant::now(),
             share_dialog: None,
             share_window: false,
             applied_decorations,

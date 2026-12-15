@@ -1287,3 +1287,4 @@ dépannage police réinitialiser config version partage lien	troubleshooting fon
 Mono	Mono
 ⚠ Environ {} Mo de mémoire par panneau à cette valeur (fenêtre large).	⚠ About {} MB of memory per pane at this value (wide window).
 Environ {} Mo de mémoire par panneau (fenêtre large).	About {} MB of memory per pane (wide window).
+Avec cmd, la demande ne peut contenir ni %, ni !, ni guillemet (utilisez PowerShell)	With cmd, the request cannot contain %, ! or double quotes (use PowerShell)

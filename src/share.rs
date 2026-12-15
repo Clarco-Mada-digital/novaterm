@@ -110,8 +110,10 @@ fn serve(mut s: TcpStream, peer: SocketAddr, token: &str, snap: &Mutex<Snapshot>
     let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
     let mut buf = [0u8; 8192];
     let mut n = 0;
-    // En-têtes seulement (pas de corps : il n'y a que des GET).
-    while n < buf.len() {
+    // En-têtes seulement (pas de corps : il n'y a que des GET), en 10 s au plus :
+    // un client qui envoie un octet de temps en temps ne garde pas la place.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while n < buf.len() && Instant::now() < deadline {
         match s.read(&mut buf[n..]) {
             Ok(0) | Err(_) => break,
             Ok(k) => {
@@ -160,10 +162,15 @@ impl Share {
     /// Démarre le serveur pour un panneau. `lan` : accessible depuis le réseau local.
     pub fn start(pane: u64, lan: bool, minutes: u32) -> Result<Share, String> {
         let token = token().ok_or("générateur aléatoire indisponible")?;
-        let bind = if lan { "0.0.0.0:0" } else { "127.0.0.1:0" };
-        let listener = TcpListener::bind(bind).map_err(|e| e.to_string())?;
+        // Réseau local : seulement l'adresse de cette machine sur ce réseau (pas toutes
+        // les interfaces, ni un VPN ou une adresse publique).
+        let ip: IpAddr = if lan { lan_ip().ok_or("aucun réseau local trouvé")? } else { IpAddr::from([127, 0, 0, 1]) };
+        let listener = TcpListener::bind(SocketAddr::new(ip, 0)).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let host = if lan { lan_ip().map(|i| i.to_string()).unwrap_or_else(|| "127.0.0.1".into()) } else { "127.0.0.1".into() };
+        let host = match ip {
+            IpAddr::V6(v6) => format!("[{v6}]"),
+            v4 => v4.to_string(),
+        };
         let url = format!("http://{host}:{port}/s/{token}");
         let snap = Arc::new(Mutex::new(Snapshot::default()));
         let viewers = Arc::new(Mutex::new(HashMap::new()));
@@ -267,5 +274,17 @@ mod tests {
         assert!(get(&sh.url, &format!("{path}/input")).0.contains("404"));
         assert_eq!(sh.viewers(), 1);
         drop(sh);
+    }
+
+    #[test]
+    fn lan_binds_one_address() {
+        let Some(ip) = lan_ip() else { return }; // pas de réseau : rien à tester
+        let sh = Share::start(2, true, 1).unwrap();
+        assert!(sh.url.starts_with(&format!("http://{ip}:")), "{}", sh.url);
+        let port = sh.url.rsplit_once(':').unwrap().1.split('/').next().unwrap();
+        // Pas d'écoute sur 127.0.0.1 : seulement l'adresse du réseau local.
+        assert!(TcpStream::connect(format!("127.0.0.1:{port}")).is_err());
+        let path = format!("/{}", sh.url.splitn(4, '/').nth(3).unwrap());
+        assert!(get(&sh.url, &path).0.contains("200"));
     }
 }

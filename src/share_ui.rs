@@ -44,7 +44,9 @@ impl NovaApp {
         let title = self.pane_title(pane);
         let Some(p) = self.panes.get(&pane) else { return };
         // L'écran n'est relu que s'il a pu changer.
-        if self.share_seen != Some(p.last_output) {
+        // Relu au plus 4 fois par seconde (les spectateurs interrogent deux fois par seconde).
+        if self.share_seen != Some(p.last_output) && self.share_read.elapsed() >= Duration::from_millis(250) {
+            self.share_read = std::time::Instant::now();
             self.share_seen = Some(p.last_output);
             let text = p.screen_text();
             if let Some(sh) = self.share.as_mut() {

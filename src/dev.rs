@@ -923,6 +923,10 @@ fn shell_quote(s: &str, cmd: bool) -> Option<String> {
     if s.chars().any(|c| c.is_control()) {
         return None;
     }
+    // cmd : un guillemet fermerait la chaîne, et rien ne l'échappe de façon sûre.
+    if cfg!(windows) && cmd && s.contains('"') {
+        return None;
+    }
     Some(if s.chars().all(|c| c.is_alphanumeric() || "/._-+~:@,=".contains(c) || (cfg!(windows) && c == '\\')) {
         s.to_string()
     } else if cfg!(windows) && cmd {
@@ -930,7 +934,18 @@ fn shell_quote(s: &str, cmd: bool) -> Option<String> {
         format!("\"{s}\"")
     } else {
         // Apostrophes : aucune substitution ($(), `…`) ni en sh ni en PowerShell.
-        let escaped = if cfg!(windows) { s.replace('\'', "''") } else { s.replace('\'', "'\\''") };
+        // PowerShell traite aussi ‘ ’ ‚ ‛ comme des apostrophes : on les double toutes.
+        let escaped = if cfg!(windows) {
+            s.chars().fold(String::with_capacity(s.len() + 8), |mut o, c| {
+                o.push(c);
+                if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+                    o.push(c);
+                }
+                o
+            })
+        } else {
+            s.replace('\'', "'\\''")
+        };
         format!("'{escaped}'")
     })
 }
@@ -4273,6 +4288,19 @@ fn flat_button(ui: &mut egui::Ui, text: &str, fg: Color32) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoting() {
+        assert_eq!(shell_quote("a b", false).unwrap(), "'a b'");
+        assert!(shell_quote("a\nb", false).is_none());
+        if cfg!(windows) {
+            // PowerShell : les apostrophes typographiques ferment aussi la chaîne.
+            assert_eq!(shell_quote("l’erreur $(x)", false).unwrap(), "'l’’erreur $(x)'");
+            assert!(shell_quote("a\"b", true).is_none());
+        } else {
+            assert_eq!(shell_quote("it's $(x)", false).unwrap(), "'it'\\''s $(x)'");
+        }
+    }
 
     #[test]
     fn program_names() {
