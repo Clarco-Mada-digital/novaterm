@@ -29,6 +29,8 @@ mod project;
 mod review;
 #[path = "dev_fanout.rs"]
 mod fanout;
+#[path = "dev_wall.rs"]
+mod wall;
 use view::{is_image, is_markdown, ImageView};
 use crate::highlight;
 
@@ -392,6 +394,7 @@ struct SpacePicker {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum DevPal {
     History,
+    Wall,
     Fanout,
     Compare,
     Workspace,
@@ -402,6 +405,7 @@ impl DevPal {
     /// (action, libellé, mots-clés de recherche)
     const ALL: &'static [(DevPal, &'static str, &'static str)] = &[
         (DevPal::History, "Historique git (graphe)", "historique git graphe commits branches log history stash remise"),
+        (DevPal::Wall, "Mur d'agents", "mur agents grille aperçu tous wall dashboard"),
         (DevPal::Fanout, "Une demande à plusieurs agents", "agents plusieurs comparer demande fanout claude codex gemini"),
         (DevPal::Compare, "Comparer les agents", "agents comparer résultats copies"),
         (DevPal::Workspace, "Ouvrir l'espace de travail du projet", "workspace espace travail projet novaterm.toml onglets"),
@@ -448,6 +452,8 @@ enum DevCmd {
     /// Une demande à plusieurs agents (fenêtre), comparaison des résultats.
     Fanout,
     Compare,
+    /// Ouvrir / fermer le mur d'agents.
+    Wall,
     /// Créer une pull request pour la branche (fenêtre, ou page web sans `gh`).
     CreatePr(PathBuf, SyncInfo),
     OpenFile(PathBuf),
@@ -545,6 +551,8 @@ pub(super) struct DevState {
     /// Dernière demande envoyée à plusieurs agents, et sa fenêtre de comparaison.
     fanout: Option<fanout::Fanout>,
     fanout_compare: bool,
+    /// Mur d'agents (aperçu de tous les agents).
+    wall: Option<wall::Wall>,
     md_cache: egui_commonmark::CommonMarkCache,
     /// Navigation en attente (fichier modifié non enregistré) : None dedans = retour à la liste.
     pending_nav: Option<Option<PathBuf>>,
@@ -640,6 +648,7 @@ impl DevState {
             fanout_form: None,
             fanout: None,
             fanout_compare: false,
+            wall: None,
             md_cache: Default::default(),
             pending_nav: None,
             hl_cache: None,
@@ -858,6 +867,22 @@ pub(super) fn resume_command(bin: &str, choice: crate::config::ResumeChoice, cus
         crate::config::ResumeChoice::New => None,
     }
     .unwrap_or_else(|| bin.to_string())
+}
+
+/// Bouton plat dessiné : quatre tuiles (mur d'agents).
+fn wall_button(ui: &mut egui::Ui, fg: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+    let col = if resp.hovered() { fg } else { fg.gamma_multiply(0.7) };
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 4.0, fg.gamma_multiply(0.08));
+    }
+    let r = rect.shrink(4.0);
+    let h = r.width() / 2.0 - 1.0;
+    for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let min = r.min + Vec2::new(dx * (h + 2.0), dy * (h + 2.0));
+        ui.painter().rect_stroke(Rect::from_min_size(min, Vec2::splat(h)), 1.5, Stroke::new(1.2, col), egui::StrokeKind::Inside);
+    }
+    resp
 }
 
 /// Petit arc qui tourne : « au travail », sans texte.
@@ -1643,6 +1668,7 @@ impl NovaApp {
         match a {
             DevPal::History => self.dev_open_history(),
             DevPal::Fanout => self.dev_open_fanout(),
+            DevPal::Wall => self.dev_toggle_wall(),
             DevPal::Compare => self.dev.fanout_compare = self.dev.fanout.is_some(),
             DevPal::Workspace | DevPal::CreateProjectFile => {
                 let Some(root) = self.active_space() else {
@@ -1987,6 +2013,7 @@ impl NovaApp {
                 DevCmd::CreateProjectFile(root) => self.dev_create_project_file(root),
                 DevCmd::Review(wt) => self.dev_open_review(wt),
                 DevCmd::Fanout => self.dev_open_fanout(),
+                DevCmd::Wall => self.dev_toggle_wall(),
                 DevCmd::Compare => self.dev.fanout_compare = self.dev.fanout.is_some(),
                 DevCmd::CreatePr(root, sync) => self.dev_open_pr(root, sync),
                 DevCmd::AnswerAgent(id, keys) => {
@@ -2468,6 +2495,7 @@ impl NovaApp {
         self.render_pr_dialog(ctx);
         self.render_review(ctx);
         self.render_fanout(ctx, time);
+        self.render_wall(ctx, time);
         // Éditeur masqué (autre vue, colonne fermée) : c'est aussi le quitter.
         if !std::mem::take(&mut self.dev.editor_drawn) && std::mem::take(&mut self.dev.editor_had_focus) && self.config.editor_autosave == crate::config::AutoSave::FocusLost {
             cmds.push(DevCmd::AutoSave);
@@ -2707,6 +2735,9 @@ impl NovaApp {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(format!("{}  {}", t("AGENTS"), running.len())).small().strong().color(dim));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !running.is_empty() && wall_button(ui, fg).on_hover_text(t("Mur d'agents : l'écran de tous les agents d'un coup d'œil")).clicked() {
+                            cmds.push(DevCmd::Wall);
+                        }
                         ui.menu_button(egui::RichText::new("+").color(fg), |ui| {
                             rescan = true;
                             agent_menu(ui, &agent_defs, new_dir.as_ref(), cmds);

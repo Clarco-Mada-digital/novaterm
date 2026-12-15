@@ -5033,7 +5033,7 @@ impl eframe::App for NovaApp {
         let in_history = self.history_popup.is_some();
         let in_rename = self.rename.is_some();
         let in_ai = self.ai.is_some() && !in_palette;
-        let modal = self.confirm.is_some() || self.agent_asking() || self.dev_history_open() || self.dev_review_open() || self.dev_fanout_open();
+        let modal = self.confirm.is_some() || self.agent_asking() || self.dev_history_open() || self.dev_review_open() || self.dev_fanout_open() || self.dev_wall_open();
 
         let mut kept = Vec::with_capacity(raw.events.len());
         // egui-winit émet `Text` juste après le `Key` correspondant : si la touche a servi

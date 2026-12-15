@@ -1243,3 +1243,8 @@ Envoyer à {} agent(s)	Send to {} agent(s)
 Une demande à plusieurs agents…	One request to several agents…
 Chacun dans sa copie isolée, puis comparez et gardez le meilleur	Each in its own isolated copy, then compare and keep the best
 Une demande à plusieurs agents	One request to several agents
+Mur d'agents ({})	Agent wall ({})
+Aucun agent lancé. « + » dans la colonne Agents pour en démarrer un.	No agent running. "+" in the Agents column to start one.
+Ouvrir ce terminal	Open this terminal
+Mur d'agents : l'écran de tous les agents d'un coup d'œil	Agent wall: every agent's screen at a glance
+Mur d'agents	Agent wall
