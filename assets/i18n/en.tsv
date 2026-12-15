@@ -731,7 +731,6 @@ Ajouter un Space (un dossier de projet)	Add a Space (a project folder)
 Ajouter un agent…	Add an agent…
 Ajouter « {} »	Add “{}”
 Aller dans ce dossier (cd)	Go to this folder (cd)
-Au travail (sortie récente)	Working (recent output)
 Aucun : les Spaces viennent des dossiers de vos onglets. « + » dans la colonne pour en ajouter.	None: Spaces come from your tabs' folders. Use “+” in the sidebar to add one.
 Aucun Space	No Space
 Aucun agent d'IA détecté	No AI agent found
@@ -763,7 +762,6 @@ Développeur	Developer
 Fichier binaire	Binary file
 Fichiers	Files
 Garder dans la liste	Keep in the list
-Inactif : attend peut-être votre réponse	Idle: may be waiting for your answer
 Indexé (git add)	Staged (git add)
 Insérer le chemin dans le terminal	Insert path into the terminal
 Lance « {} » dans un nouvel onglet · clic droit : masquer	Runs “{}” in a new tab · right-click: hide
@@ -792,7 +790,6 @@ Retirer de la liste	Remove from the list
 Réafficher	Show again
 Space « {} » ajouté	Space “{}” added
 Spaces ajoutés	Added Spaces
-au travail	working
 {} fichier(s)	{} file(s)
 {} lancé	{} started
 Écrivez d'abord un message de commit	Write a commit message first
@@ -1057,3 +1054,19 @@ Pousser	Push
 Git	Git
 Demander confirmation avant de pousser (git push)	Ask for confirmation before pushing (git push)
 Colonne Changements : « ↑ Pousser » envoie vos commits, « ↓ Tirer » récupère ceux du dépôt distant sans jamais créer de fusion. Jamais de push forcé. Si un mot de passe est demandé, clic droit sur le bouton pour le faire dans un terminal.	Changes column: "↑ Push" sends your commits, "↓ Pull" fetches the remote's without ever creating a merge. Never a force push. If a password is asked for, right-click the button to do it in a terminal.
+{} — au travail (sortie récente)	{} — working (recent output)
+{} — inactif depuis {} : attend peut-être votre réponse	{} — idle for {}: may be waiting for your reply
+Image trop grosse pour l'aperçu ({} Mo)	Image too large to preview ({} MB)
+Ouvrir avec l'application par défaut	Open with the default application
+Chargement de l'image…	Loading image…
+Agrandir (Ctrl+molette)	Zoom in (Ctrl+wheel)
+Réduire (Ctrl+molette)	Zoom out (Ctrl+wheel)
+Taille réelle	Actual size
+Ajuster	Fit
+Ajuster à la colonne	Fit to column
+Éditer	Edit
+Modifier le texte Markdown	Edit the Markdown text
+Lecture	Read
+Voir le document mis en forme	View the formatted document
+Ouvrir les fichiers Markdown mis en forme (Lecture)	Open Markdown files formatted (Read)
+« Éditer » / « Lecture » en haut de l'éditeur pour passer de l'un à l'autre. Les images s'ouvrent dans une visionneuse (Ctrl+molette pour zoomer).	"Edit" / "Read" at the top of the editor to switch. Images open in a viewer (Ctrl+wheel to zoom).

@@ -28,6 +28,9 @@ getrandom = "0.3"
 minisign-verify = "0.3.0"
 # Mise en forme du texte pour les ligatures (déjà utilisée par resvg).
 rustybuzz = "0.20"
+# Aperçu Markdown dans l'éditeur du mode développeur (images locales seulement, rien du réseau).
+egui_commonmark = { version = "=0.20.0", default-features = false, features = ["pulldown_cmark", "load-images"] }
+egui_extras = { version = "=0.31.1", default-features = false, features = ["image", "file"] }
 
 [profile.release]
 opt-level = 3

@@ -393,6 +393,8 @@ pub struct Config {
     /// Assistance du langage (serveur LSP) : erreurs soulignées et complétion.
     /// Désactivée par défaut ; rien n'est lancé pour un simple terminal.
     pub editor_lsp: bool,
+    /// Fichiers Markdown affichés mis en forme (sinon : le texte à éditer).
+    pub editor_md_read: bool,
     /// Contrôle des terminaux par les agents d'IA (MCP). Jamais modifié par un import.
     pub agent_control: AgentControl,
     /// Les agents accèdent à tous les terminaux (sinon : seulement ceux qu'ils ont ouverts).
@@ -646,6 +648,7 @@ impl Default for Config {
             editor_final_newline: false,
             editor_auto_reload: true,
             editor_lsp: false,
+            editor_md_read: true,
             agent_control: AgentControl::Off,
             agent_control_all: false,
             agent_open_split: false,

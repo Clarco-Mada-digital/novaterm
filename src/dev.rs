@@ -16,6 +16,10 @@ use std::sync::mpsc;
 use egui::Shape;
 
 use crate::editor::OpenFile;
+
+#[path = "dev_view.rs"]
+mod view;
+use view::{is_image, is_markdown, ImageView};
 use crate::highlight;
 
 pub(super) fn editor_id() -> Id {
@@ -473,6 +477,9 @@ pub(super) struct DevState {
     open_file: Option<OpenFile>,
     /// Fichier qui n'a pas pu être ouvert : (chemin, raison).
     open_error: Option<(PathBuf, String)>,
+    /// Image affichée dans la colonne de droite (à la place de l'éditeur).
+    image: Option<ImageView>,
+    md_cache: egui_commonmark::CommonMarkCache,
     /// Navigation en attente (fichier modifié non enregistré) : None dedans = retour à la liste.
     pending_nav: Option<Option<PathBuf>>,
     hl_cache: Option<(u64, egui::text::LayoutJob)>,
@@ -554,6 +561,8 @@ impl DevState {
             branch_cache: HashMap::new(),
             open_file: None,
             open_error: None,
+            image: None,
+            md_cache: Default::default(),
             pending_nav: None,
             hl_cache: None,
             lig_overlay: Vec::new(),
@@ -700,6 +709,20 @@ pub(super) fn tilde(path: &Path) -> String {
         }
     }
     path.display().to_string()
+}
+
+/// Texte sur une ligne, raccourci par « … » s'il dépasse `max_w` (jamais de chevauchement).
+fn fit_text(ui: &egui::Ui, text: impl Into<String>, font: egui::FontId, color: Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(1.0));
+    ui.fonts(|f| f.layout_job(job))
+}
+
+/// Petit arc qui tourne : « au travail », sans texte.
+fn paint_spinner(painter: &egui::Painter, center: Pos2, r: f32, color: Color32, time: f64) {
+    let start = (time * 5.0) as f32;
+    let pts: Vec<Pos2> = (0..=16).map(|i| start + i as f32 / 16.0 * std::f32::consts::PI * 1.5).map(|a| center + Vec2::new(a.cos(), a.sin()) * r).collect();
+    painter.add(egui::Shape::line(pts, Stroke::new(1.6, color)));
 }
 
 fn fmt_ago(secs: u64) -> String {
@@ -1851,9 +1874,22 @@ impl NovaApp {
         self.dev.open_error = None;
         self.dev.hl_cache = None;
         match target {
-            None => self.dev.open_file = None,
+            None => {
+                self.dev.open_file = None;
+                self.dev.image = None;
+            }
             Some(p) => {
-                if self.dev.open_file.as_ref().is_some_and(|f| f.path == p) {
+                if self.dev.open_file.as_ref().is_some_and(|f| f.path == p) || self.dev.image.as_ref().is_some_and(|i| i.path == p) {
+                    return;
+                }
+                self.dev.image = None;
+                if is_image(&p) {
+                    self.dev.selected_file = Some(p.clone());
+                    self.config.dev_right_changes = false;
+                    self.config.dev_right = true;
+                    self.config_dirty = true;
+                    self.dev.open_file = None;
+                    self.dev.image = Some(ImageView::open(&p));
                     return;
                 }
                 self.dev.selected_file = Some(p.clone());
@@ -2204,7 +2240,9 @@ impl NovaApp {
             let sp = self.dev.pane_space.get(id).map(|s| display_name(s)).unwrap_or_default();
             running.push((*id, format!("{title}{by}"), sp, busy, p.last_output.elapsed().as_secs()));
         }
-        running.sort_by(|a, b| b.3.cmp(&a.3).then(a.4.cmp(&b.4)));
+        // Ordre fixe (ordre de lancement) : une ligne ne bouge pas quand un agent
+        // se met au travail, on peut cliquer sans vérifier.
+        running.sort_by_key(|r| r.0);
         if running.iter().any(|r| r.3) {
             ctx.request_repaint_after(Duration::from_millis(500));
         } else if !running.is_empty() {
@@ -2239,8 +2277,17 @@ impl NovaApp {
                 let c = Pos2::new(rect.left() + 13.0, rect.center().y);
                 ui.painter().circle_stroke(c - Vec2::new(1.0, 1.0), 4.0, Stroke::new(1.2, dim));
                 ui.painter().line_segment([c + Vec2::new(2.0, 2.0), c + Vec2::new(5.0, 5.0)], Stroke::new(1.2, dim));
-                ui.painter().text(Pos2::new(rect.left() + 26.0, rect.center().y), egui::Align2::LEFT_CENTER, t("Rechercher ou lancer"), egui::FontId::proportional(12.5), dim);
-                ui.painter().text(Pos2::new(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, &palette_key, egui::FontId::proportional(11.0), dim.gamma_multiply(0.8));
+                // Raccourci à droite s'il reste de la place, sinon seulement le texte (raccourci par « … »).
+                let key = ui.painter().layout_no_wrap(palette_key.clone(), egui::FontId::proportional(11.0), dim.gamma_multiply(0.8));
+                let room = rect.width() - 26.0 - 8.0;
+                let show_key = !palette_key.is_empty() && room - key.size().x - 10.0 >= 90.0;
+                let text_w = if show_key { room - key.size().x - 10.0 } else { room };
+                let g = fit_text(ui, t("Rechercher ou lancer"), egui::FontId::proportional(12.5), dim, text_w);
+                ui.painter().galley(Pos2::new(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, dim);
+                if show_key {
+                    let pos = Pos2::new(rect.right() - 8.0 - key.size().x, rect.center().y - key.size().y / 2.0);
+                    ui.painter().galley(pos, key, dim);
+                }
                 if sr.on_hover_text(t("Fichiers du projet, Spaces, actions ou commande à lancer")).clicked() {
                     cmds.push(DevCmd::Palette);
                 }
@@ -2279,10 +2326,8 @@ impl NovaApp {
                             painter.circle_filled(Pos2::new(rect.left() + 12.0, rect.center().y), 3.5, if missing { dim } else { dot });
                             let name = display_name(path);
                             let text_color = if active { fg } else { fg.gamma_multiply(0.8) };
-                            let galley = painter.layout_no_wrap(name, egui::FontId::proportional(13.5), text_color);
-                            let max_w = rect.width() - 50.0;
-                            let clip = Rect::from_min_max(rect.min, Pos2::new(rect.left() + 24.0 + max_w, rect.max.y));
-                            ui.painter().with_clip_rect(clip).galley(Pos2::new(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0), galley, text_color);
+                            let galley = fit_text(ui, name, egui::FontId::proportional(13.5), text_color, rect.width() - 24.0 - 30.0);
+                            ui.painter().galley(Pos2::new(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0), galley, text_color);
                             let right = if n_tabs > 0 { n_tabs.to_string() } else if *pinned { "·".into() } else { String::new() };
                             ui.painter().text(Pos2::new(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, right, egui::FontId::proportional(11.5), dim);
                             if resp.clicked() && !missing {
@@ -2393,12 +2438,27 @@ impl NovaApp {
                         } else {
                             painter.circle_stroke(c, 3.5, Stroke::new(1.2, dim));
                         }
-                        let label = format!("{name}  ·  {sp}");
-                        let clip = Rect::from_min_max(rect.min, Pos2::new(rect.right() - 44.0, rect.max.y));
-                        painter.with_clip_rect(clip).text(Pos2::new(rect.left() + 24.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), fg.gamma_multiply(0.9));
-                        let state = if *busy { t("au travail") } else { &fmt_ago(*since) };
-                        painter.text(Pos2::new(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, state, egui::FontId::proportional(11.0), if *busy { accent } else { dim });
-                        let tip = if *busy { t("Au travail (sortie récente)") } else { t("Inactif : attend peut-être votre réponse") };
+                        // État à droite : un symbole qui tourne au travail, la durée d'inactivité
+                        // sinon (cachée si la colonne est trop étroite).
+                        let status_w = if *busy {
+                            paint_spinner(painter, Pos2::new(rect.right() - 14.0, rect.center().y), 5.0, accent, time);
+                            22.0
+                        } else if rect.width() >= 150.0 {
+                            let g = painter.layout_no_wrap(fmt_ago(*since), egui::FontId::proportional(11.0), dim);
+                            let w = g.size().x;
+                            painter.galley(Pos2::new(rect.right() - 8.0 - w, rect.center().y - g.size().y / 2.0), g, dim);
+                            w + 8.0
+                        } else {
+                            0.0
+                        };
+                        let label = if sp.is_empty() { name.clone() } else { format!("{name}  ·  {sp}") };
+                        let g = fit_text(ui, label, egui::FontId::proportional(13.0), fg.gamma_multiply(0.9), rect.width() - 24.0 - status_w - 8.0);
+                        ui.painter().galley(Pos2::new(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g, fg);
+                        let tip = if *busy {
+                            crate::i18n::tf("{} — au travail (sortie récente)", &[name])
+                        } else {
+                            crate::i18n::tf("{} — inactif depuis {} : attend peut-être votre réponse", &[name, &fmt_ago(*since)])
+                        };
                         if resp.on_hover_text(tip).clicked() {
                             cmds.push(DevCmd::FocusPane(*id));
                         }
@@ -2509,7 +2569,7 @@ impl NovaApp {
                                 .on_hover_text(t("Lancer une tâche du projet (test, build, dev…)"));
                             }
                         }
-                        if tab == RightTab::Files && self.dev.open_file.is_none() && self.dev.open_error.is_none() {
+                        if tab == RightTab::Files && self.dev.open_file.is_none() && self.dev.open_error.is_none() && self.dev.image.is_none() {
                             let eye = if self.config.dev_show_hidden { "◉" } else { "○" };
                             if flat_button(ui, eye, fg).on_hover_text(t("Afficher / masquer les fichiers cachés")).clicked() {
                                 self.config.dev_show_hidden = !self.config.dev_show_hidden;
@@ -2531,6 +2591,7 @@ impl NovaApp {
                 });
                 ui.separator();
                 match tab {
+                    RightTab::Files if self.dev.image.is_some() => self.render_image_view(ui, time, cmds),
                     RightTab::Files if self.dev.open_file.is_some() || self.dev.open_error.is_some() => self.render_editor(ui, time, cmds),
                     RightTab::Files => self.render_files(ui, time, root, cmds),
                     RightTab::Changes => self.render_changes(ui, cmds),
@@ -2688,6 +2749,7 @@ impl NovaApp {
         let dirty = f.dirty();
         let (path, readonly, disk_changed) = (f.path.clone(), f.readonly, f.disk_changed);
         let save_key = if cfg!(target_os = "macos") { "Cmd+S" } else { "Ctrl+S" };
+        let markdown = is_markdown(&path);
         ui.horizontal(|ui| {
             if flat_button(ui, "←", fg).on_hover_text(t("Retour aux fichiers")).clicked() {
                 cmds.push(DevCmd::CloseFile);
@@ -2695,6 +2757,18 @@ impl NovaApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if flat_button(ui, "↗", fg).on_hover_text(t("Ouvrir dans l'éditeur externe")).clicked() {
                     cmds.push(DevCmd::OpenFile(path.clone()));
+                }
+                if markdown {
+                    // Lecture (mise en forme) ou édition ; le choix est retenu.
+                    let read = self.config.editor_md_read;
+                    if ui.selectable_label(read, t("Lecture")).on_hover_text(t("Voir le document mis en forme")).clicked() && !read {
+                        self.config.editor_md_read = true;
+                        self.config_dirty = true;
+                    }
+                    if ui.selectable_label(!read, t("Éditer")).on_hover_text(t("Modifier le texte Markdown")).clicked() && read {
+                        self.config.editor_md_read = false;
+                        self.config_dirty = true;
+                    }
                 }
                 if !readonly
                     && ui
@@ -2758,6 +2832,10 @@ impl NovaApp {
             });
         }
         ui.add_space(2.0);
+        if markdown && self.config.editor_md_read {
+            self.render_markdown(ui, cmds);
+            return;
+        }
 
         // Complétion : les touches sont traitées avant le champ de texte, qui
         // consommerait sinon Entrée, Tab et les flèches.

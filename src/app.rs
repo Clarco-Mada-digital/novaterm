@@ -600,6 +600,8 @@ fn open_external(target: &str) {
 impl NovaApp {
     pub fn new(cc: &eframe::CreationContext<'_>, start: StartOptions) -> Self {
         let ctx = cc.egui_ctx.clone();
+        // Images des fichiers Markdown (fichiers locaux seulement : rien n'est téléchargé).
+        egui_extras::install_image_loaders(&ctx);
         let mut config = start.config;
         let tips_chan = std::sync::mpsc::channel();
         let font_catalog = (!config.font_family.is_empty()).then(fonts::discover);
