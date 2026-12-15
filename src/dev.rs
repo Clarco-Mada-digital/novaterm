@@ -25,6 +25,8 @@ mod history;
 mod pr;
 #[path = "dev_project.rs"]
 mod project;
+#[path = "dev_review.rs"]
+mod review;
 use view::{is_image, is_markdown, ImageView};
 use crate::highlight;
 
@@ -435,6 +437,8 @@ enum DevCmd {
     /// Espace de travail du projet (`.novaterm.toml`), ou modèle à créer.
     OpenWorkspace(PathBuf),
     CreateProjectFile(PathBuf),
+    /// Revoir le travail d'une copie isolée (puis fusionner ou jeter).
+    Review(PathBuf),
     /// Créer une pull request pour la branche (fenêtre, ou page web sans `gh`).
     CreatePr(PathBuf, SyncInfo),
     OpenFile(PathBuf),
@@ -526,6 +530,8 @@ pub(super) struct DevState {
     pr_dialog: Option<pr::PrDialog>,
     project: Option<project::ProjectCache>,
     ws_launched: Option<(PathBuf, f64)>,
+    /// Fenêtre de revue d'une copie isolée.
+    review: Option<review::Review>,
     md_cache: egui_commonmark::CommonMarkCache,
     /// Navigation en attente (fichier modifié non enregistré) : None dedans = retour à la liste.
     pending_nav: Option<Option<PathBuf>>,
@@ -617,6 +623,7 @@ impl DevState {
             pr_dialog: None,
             project: None,
             ws_launched: None,
+            review: None,
             md_cache: Default::default(),
             pending_nav: None,
             hl_cache: None,
@@ -1960,6 +1967,7 @@ impl NovaApp {
                 DevCmd::DismissResume => self.dev.resume.clear(),
                 DevCmd::OpenWorkspace(root) => self.dev_open_workspace(root),
                 DevCmd::CreateProjectFile(root) => self.dev_create_project_file(root),
+                DevCmd::Review(wt) => self.dev_open_review(wt),
                 DevCmd::CreatePr(root, sync) => self.dev_open_pr(root, sync),
                 DevCmd::AnswerAgent(id, keys) => {
                     // La question doit être toujours là (pas de touche envoyée « à l'aveugle »).
@@ -2438,6 +2446,7 @@ impl NovaApp {
         self.render_space_picker(ctx, &mut cmds);
         self.render_history(ctx);
         self.render_pr_dialog(ctx);
+        self.render_review(ctx);
         // Éditeur masqué (autre vue, colonne fermée) : c'est aussi le quitter.
         if !std::mem::take(&mut self.dev.editor_drawn) && std::mem::take(&mut self.dev.editor_had_focus) && self.config.editor_autosave == crate::config::AutoSave::FocusLost {
             cmds.push(DevCmd::AutoSave);
@@ -2624,6 +2633,10 @@ impl NovaApp {
                                 if let Some((main, branch)) = worktree_info(path) {
                                     ui.separator();
                                     ui.label(egui::RichText::new(crate::i18n::tf("Copie isolée · branche {}", &[&branch])).small().weak());
+                                    if ui.button(t("Revoir le travail…")).on_hover_text(t("Commits et fichiers changés, puis fusionner (conflits compris) ou jeter")).clicked() {
+                                        cmds.push(DevCmd::Review(path.clone()));
+                                        ui.close_menu();
+                                    }
                                     if ui.button(crate::i18n::tf("Fusionner dans {} (terminal)", &[&display_name(&main)])).on_hover_text(t("Ouvre un terminal dans le projet principal avec « git merge » : vous voyez tout, conflits compris")).clicked() {
                                         cmds.push(DevCmd::RunIn(main.clone(), format!("git merge --no-ff {branch}"), t("Fusion").to_string()));
                                         ui.close_menu();

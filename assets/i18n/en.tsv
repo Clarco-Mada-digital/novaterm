@@ -1187,3 +1187,34 @@ Ouvrir l'espace de travail de ce projet ?	Open this project's workspace?
 Lancer	Launch
 Ouvrir l'espace de travail du projet	Open the project workspace
 Créer .novaterm.toml	Create .novaterm.toml
+Le projet principal n'est sur aucune branche	The main project is not on any branch
+Copie isolée et branche supprimées	Isolated copy and branch deleted
+Revue — {}	Review — {}
+{} → {} · {} commit(s), {} fichier(s)	{} → {} · {} commit(s), {} file(s)
+✓ déjà fusionnée	✓ already merged
+⚠ {} changement(s) non commité(s) dans la copie : ils ne seront pas fusionnés.	⚠ {} uncommitted change(s) in the copy: they will not be merged.
+Les voir	Show them
+Fusion en cours : tous les conflits sont réglés.	Merge in progress: all conflicts are resolved.
+Fusion en cours : {} fichier(s) en conflit	Merge in progress: {} conflicting file(s)
+Ouvrir dans l'éditeur pour régler le conflit à la main	Open in the editor to resolve the conflict by hand
+Garder la mienne	Keep mine
+Version de {}	Version from {}
+Garder celle de l'agent	Keep the agent's
+Marquer réglé	Mark resolved
+git add : après l'avoir corrigé dans l'éditeur	git add: after fixing it in the editor
+Terminer la fusion	Finish the merge
+Abandonner la fusion	Abort the merge
+COMMITS	COMMITS
+Aucun commit : l'agent n'a encore rien commité.	No commits: the agent has not committed anything yet.
+FICHIERS	FILES
+Le projet principal a {} changement(s) non commité(s) : commitez-les ou mettez-les de côté d'abord	The main project has {} uncommitted change(s): commit or stash them first
+git merge --no-ff {} dans {} (projet principal)	git merge --no-ff {} into {} (main project)
+Fusionner dans {}	Merge into {}
+Jeter…	Discard…
+Supprime la copie et sa branche, même non fusionnée (demande confirmation)	Deletes the copy and its branch, even if not merged (asks for confirmation)
+Cliquez sur un fichier pour voir ce que l'agent a changé.	Click a file to see what the agent changed.
+Revoir le travail…	Review the work…
+Commits et fichiers changés, puis fusionner (conflits compris) ou jeter	Commits and changed files, then merge (conflicts included) or discard
+Jeter cette copie isolée ?	Discard this isolated copy?
+La copie et la branche « {} » seront supprimées : {} commit(s) non fusionné(s) et {} changement(s) non commité(s) seront perdus.	The copy and branch "{}" will be deleted: {} unmerged commit(s) and {} uncommitted change(s) will be lost.
+Jeter	Discard

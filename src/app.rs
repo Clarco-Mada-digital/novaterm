@@ -247,6 +247,8 @@ enum ConfirmKind {
     DropStash(PathBuf, String, String),
     /// Lancer l'espace de travail d'un projet : (dossier, ce qui sera lancé, empreinte du fichier).
     Workspace(PathBuf, Vec<String>, String),
+    /// Jeter une copie isolée : (copie, projet principal, branche, commits, changements non commités).
+    DiscardWorktree(PathBuf, PathBuf, String, usize, usize),
 }
 
 struct Confirm {
@@ -1445,6 +1447,11 @@ impl NovaApp {
                 },
                 t("Annuler les modifications"),
             ),
+            ConfirmKind::DiscardWorktree(_, _, branch, n, dirty) => (
+                "Jeter cette copie isolée ?",
+                crate::i18n::tf("La copie et la branche « {} » seront supprimées : {} commit(s) non fusionné(s) et {} changement(s) non commité(s) seront perdus.", &[branch, n, dirty]),
+                t("Jeter"),
+            ),
             ConfirmKind::Workspace(root, items, _) => (
                 "Ouvrir l'espace de travail de ce projet ?",
                 crate::i18n::tf(
@@ -1540,6 +1547,7 @@ impl NovaApp {
             ConfirmKind::Push(root, sync) => self.dev_push(root, &sync),
             ConfirmKind::DropStash(root, name, _) => self.dev_drop_stash(root, name),
             ConfirmKind::Workspace(root, _, fp) => self.dev_trust_workspace(root, fp),
+            ConfirmKind::DiscardWorktree(wt, main, branch, _, _) => self.dev_discard_worktree(wt, main, branch),
         }
     }
 
@@ -5025,7 +5033,7 @@ impl eframe::App for NovaApp {
         let in_history = self.history_popup.is_some();
         let in_rename = self.rename.is_some();
         let in_ai = self.ai.is_some() && !in_palette;
-        let modal = self.confirm.is_some() || self.agent_asking() || self.dev_history_open();
+        let modal = self.confirm.is_some() || self.agent_asking() || self.dev_history_open() || self.dev_review_open();
 
         let mut kept = Vec::with_capacity(raw.events.len());
         // egui-winit émet `Text` juste après le `Key` correspondant : si la touche a servi
