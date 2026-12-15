@@ -140,7 +140,7 @@ impl Page {
             Page::Snippets => t("snippet favori commande palette"),
             Page::Shortcuts => t("raccourci clavier touche keybinding"),
             Page::Dev => t("développeur dev colonne sidebar space projet fichier arborescence git commit changement éditeur police taille ligature indentation tabulation enregistrement automatique agent ia claude codex"),
-            Page::Advanced => t("dépannage police réinitialiser config version"),
+            Page::Advanced => t("dépannage police réinitialiser config version partage lien"),
         }
     }
 
@@ -1955,6 +1955,14 @@ fn page_advanced(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, ou
             }
         });
     }
+    card(ui, t("Partage de terminal"), |ui| {
+        hint(ui, t("« Partager ce terminal » (palette ou clic droit) crée un lien secret, en lecture seule, qui s'arrête tout seul. Rien n'écoute tant qu'aucun partage n'est lancé."));
+        ui.checkbox(&mut config.share_allow_lan, t("Permettre le partage sur le réseau local"));
+        ui.horizontal(|ui| {
+            ui.label(t("Durée proposée"));
+            ui.add(egui::DragValue::new(&mut config.share_minutes).range(1..=24 * 60).suffix(" min"));
+        });
+    });
     card(ui, t("Mises à jour"), |ui| {
         ui.label(crate::i18n::tf("Version installée : {}", &[&env!("CARGO_PKG_VERSION")]));
         ui.checkbox(&mut config.update_check, t("Vérifier automatiquement les nouvelles versions (au démarrage, puis toutes les 6 h)"));

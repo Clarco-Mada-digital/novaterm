@@ -135,6 +135,8 @@ mod ai_panel;
 mod dev;
 #[path = "agent_ctl.rs"]
 mod agent_ctl;
+#[path = "share_ui.rs"]
+mod share_ui;
 use ai_panel::{ai_input_id, AiPanel};
 
 /// Action déclenchée depuis la barre d'un bloc de commande.
@@ -337,6 +339,11 @@ pub struct NovaApp {
     fullscreen: bool,
     /// Mode présentation actif : facteur de zoom d'avant.
     presenting: Option<f32>,
+    /// Partage en lecture seule en cours.
+    share: Option<crate::share::Share>,
+    share_seen: Option<std::time::Instant>,
+    share_dialog: Option<share_ui::ShareDialog>,
+    share_window: bool,
     applied_decorations: bool,
     applied_on_top: bool,
     window_title: String,
@@ -671,6 +678,10 @@ impl NovaApp {
             pane_rects: Vec::new(),
             fullscreen: config.start_fullscreen,
             presenting: None,
+            share: None,
+            share_seen: None,
+            share_dialog: None,
+            share_window: false,
             applied_decorations,
             applied_on_top: config.always_on_top,
             window_title: "NovaTerm".into(),
@@ -2001,6 +2012,7 @@ impl NovaApp {
             NewWindow => self.new_window(),
             Fullscreen => self.toggle_fullscreen(),
             Presentation => self.toggle_presentation(),
+            ShareTerminal => self.open_share(),
             ToggleMaximize => {
                 let max = self.ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
@@ -3883,6 +3895,9 @@ impl NovaApp {
         if self.tabs.get(self.active).is_some_and(|t| t.broadcast) {
             info.push_str("  ·  📡 DIFFUSION");
         }
+        if let Some(b) = self.share_badge() {
+            info.push_str(&b);
+        }
         if let Some(p) = self.focused_id().and_then(|id| self.panes.get(&id)) {
             if let Some(id) = p.running {
                 if let Some(b) = p.block(id) {
@@ -4447,6 +4462,7 @@ impl NovaApp {
                             item(ui, Action::SplitDown, &mut action);
                             item(ui, Action::ToggleZoom, &mut action);
                             item(ui, Action::PaneToTab, &mut action);
+                            item(ui, Action::ShareTerminal, &mut action);
                             ui.separator();
                             item(ui, Action::Clear, &mut action);
                             item(ui, Action::ResetTerminal, &mut action);
@@ -5068,7 +5084,7 @@ impl eframe::App for NovaApp {
         let in_history = self.history_popup.is_some();
         let in_rename = self.rename.is_some();
         let in_ai = self.ai.is_some() && !in_palette;
-        let modal = self.confirm.is_some() || self.agent_asking() || self.dev_history_open() || self.dev_review_open() || self.dev_fanout_open() || self.dev_wall_open();
+        let modal = self.confirm.is_some() || self.agent_asking() || self.dev_history_open() || self.dev_review_open() || self.dev_fanout_open() || self.dev_wall_open() || self.share_modal();
 
         let mut kept = Vec::with_capacity(raw.events.len());
         // egui-winit émet `Text` juste après le `Key` correspondant : si la touche a servi
@@ -5418,6 +5434,8 @@ impl eframe::App for NovaApp {
         self.render_status_bar(ctx, time);
         self.render_central(ctx, time);
         self.render_resize_handles(ctx);
+        self.share_tick();
+        self.render_share(ctx);
         self.render_toasts(ctx, time);
 
         let mut out = settings::SettingsOut::default();

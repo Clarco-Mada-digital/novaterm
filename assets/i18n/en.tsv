@@ -1258,3 +1258,32 @@ Agrandissement	Magnification
 Prompt neutre dans les nouveaux terminaux (dossier courant seulement)	Neutral prompt in new terminals (current folder only)
 Masquer les chemins, l'utilisateur et la machine dans l'interface	Hide paths, user and machine name in the interface
 Pas de notification ni de son pendant la présentation	No notifications or sounds while presenting
+Partager ce terminal	Share this terminal
+Partager ce terminal (lecture seule)	Share this terminal (read-only)
+Partage terminé : le terminal a été fermé	Sharing ended: the terminal was closed
+Partage terminé : délai écoulé	Sharing ended: time is up
+Les personnes qui ont le lien voient ce terminal en direct, en lecture seule : elles ne peuvent rien taper.	People with the link see this terminal live, read-only: they cannot type anything.
+Tout ce qui s'affiche est visible : jetons, clés, contenu de fichiers, chemins…	Everything on screen is visible: tokens, keys, file contents, paths…
+Cet ordinateur seulement (127.0.0.1)	This computer only (127.0.0.1)
+Réseau local (même Wi-Fi / même réseau)	Local network (same Wi-Fi / same network)
+À autoriser dans Réglages → Avancé → Partage	Allow it in Settings → Advanced → Sharing
+Le lien circule en clair sur le réseau : à éviter sur un réseau public.	The link travels unencrypted on the network: avoid on public networks.
+Arrêt automatique après	Stop automatically after
+Démarrer le partage	Start sharing
+Partage impossible : {}	Sharing failed: {}
+Terminal partagé	Shared terminal
+Copier le lien	Copy link
+{} spectateur(s)  ·  {}  ·  arrêt dans {} min	{} viewer(s)  ·  {}  ·  stops in {} min
+réseau local	local network
+cet ordinateur	this computer
+Arrêter le partage	Stop sharing
+Partage arrêté	Sharing stopped
+  ·  ● PARTAGÉ ({})	  ·  ● SHARED ({})
+Partage de terminal	Terminal sharing
+« Partager ce terminal » (palette ou clic droit) crée un lien secret, en lecture seule, qui s'arrête tout seul. Rien n'écoute tant qu'aucun partage n'est lancé.	"Share this terminal" (palette or right-click) creates a secret, read-only link that stops by itself. Nothing listens until a share is started.
+Permettre le partage sur le réseau local	Allow sharing on the local network
+Durée proposée	Default duration
+dépannage police réinitialiser config version partage lien	troubleshooting font reset config version sharing link
+Mono	Mono
+⚠ Environ {} Mo de mémoire par panneau à cette valeur (fenêtre large).	⚠ About {} MB of memory per pane at this value (wide window).
+Environ {} Mo de mémoire par panneau (fenêtre large).	About {} MB of memory per pane (wide window).

@@ -406,6 +406,10 @@ pub struct Config {
     pub trusted_projects: Vec<String>,
     /// Agents cochés la dernière fois pour « une demande à plusieurs agents ».
     pub dev_fanout_agents: Vec<String>,
+    /// Partage de terminal : le réseau local est permis (sinon cette machine seulement).
+    pub share_allow_lan: bool,
+    /// Partage de terminal : arrêt automatique proposé (minutes).
+    pub share_minutes: u32,
     /// Mode présentation : agrandissement de toute l'interface.
     pub presentation_zoom: f32,
     /// Mode présentation : prompt neutre dans les nouveaux terminaux.
@@ -699,6 +703,8 @@ impl Default for Config {
             dev_project_file: true,
             trusted_projects: Vec::new(),
             dev_fanout_agents: Vec::new(),
+            share_allow_lan: false,
+            share_minutes: 30,
             presentation_zoom: 1.5,
             presentation_prompt: true,
             presentation_hide_paths: true,
