@@ -826,6 +826,12 @@ impl Pane {
         Some(self.lines_text(line + 1, end))
     }
 
+    /// Texte de l'écran visible (hors historique), pour reconnaître une question d'agent.
+    pub fn screen_text(&self) -> String {
+        let rows = self.term.screen_lines() as i32;
+        self.lines_text(Line(0), Line(rows - 1))
+    }
+
     /// Dernières lignes de l'écran (pour la restauration de session).
     pub fn tail_text(&self, max_lines: usize) -> String {
         let grid = self.term.grid();

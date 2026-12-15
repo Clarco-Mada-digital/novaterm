@@ -856,6 +856,8 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
     card(ui, t("Spaces et agents"), |ui| {
         ui.checkbox(&mut config.dev_agent_notify, t("Prévenir quand un agent a fini ou attend ma réponse"));
         hint(ui, t("Notification du bureau si NovaTerm est en arrière-plan, pastille sur l'onglet sinon."));
+        ui.checkbox(&mut config.dev_agent_questions, t("Repérer les questions des agents et proposer des réponses rapides"));
+        hint(ui, t("Demande d'autorisation, oui / non, question en fin de réponse : l'agent passe en orange avec « ? » et des boutons de réponse dans la colonne Agents. Rien n'est envoyé sans votre clic."));
         ui.label(RichText::new(t("Spaces ajoutés")).strong());
         if config.dev_spaces.is_empty() {
             hint(ui, t("Aucun : les Spaces viennent des dossiers de vos onglets. « + » dans la colonne pour en ajouter."));

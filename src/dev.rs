@@ -402,6 +402,8 @@ enum DevCmd {
     UnpinSpace(PathBuf),
     OpenFolder(PathBuf),
     FocusPane(u64),
+    /// Réponse rapide à la question d'un agent : touches envoyées à son terminal.
+    AnswerAgent(u64, String),
     OpenFile(PathBuf),
     /// Ouvre le fichier dans l'éditeur de la colonne de droite.
     ViewFile(PathBuf),
@@ -472,6 +474,8 @@ pub(super) struct DevState {
     tasks: Option<(PathBuf, f64, Vec<crate::tasks::Task>)>,
     /// Début de la période de travail de chaque agent (sortie continue).
     agent_busy_since: HashMap<u64, std::time::Instant>,
+    /// Question posée par un agent au repos : (sortie lue jusqu'à, question).
+    agent_wait: HashMap<u64, (std::time::Instant, Option<crate::agent_prompt::Question>)>,
     branch_cache: HashMap<PathBuf, (Option<String>, f64)>,
     // --- éditeur ---
     open_file: Option<OpenFile>,
@@ -557,6 +561,7 @@ impl DevState {
             commit_ai: None,
             gemini_api: None,
             agent_busy_since: HashMap::new(),
+            agent_wait: HashMap::new(),
             tasks: None,
             branch_cache: HashMap::new(),
             open_file: None,
@@ -1305,6 +1310,23 @@ impl NovaApp {
         let mut done = Vec::new();
         let agents: Vec<(u64, String)> = self.dev.pane_agent.iter().map(|(k, v)| (*k, v.clone())).collect();
         self.dev.agent_busy_since.retain(|id, _| agents.iter().any(|(a, _)| a == id));
+        self.dev.agent_wait.retain(|id, _| agents.iter().any(|(a, _)| a == id));
+        let mut asking = Vec::new();
+        for (id, bin) in agents.clone() {
+            let Some(p) = self.panes.get(&id) else { continue };
+            let quiet = p.last_output.elapsed().as_secs_f32();
+            // Au repos : l'écran pose-t-il une question ? (relu seulement s'il a changé)
+            if quiet < 0.8 || !self.config.dev_agent_questions {
+                self.dev.agent_wait.remove(&id);
+            } else if self.dev.agent_wait.get(&id).is_none_or(|(at, _)| *at != p.last_output) {
+                let q = crate::agent_prompt::detect(&p.screen_text());
+                let before = self.dev.agent_wait.get(&id).and_then(|(_, q)| q.clone());
+                if q.is_some() && before.is_none() {
+                    asking.push((id, bin.clone(), q.clone().map(|q| q.text).unwrap_or_default()));
+                }
+                self.dev.agent_wait.insert(id, (p.last_output, q));
+            }
+        }
         for (id, bin) in agents {
             let Some(p) = self.panes.get(&id) else { continue };
             let quiet = p.last_output.elapsed().as_secs_f32();
@@ -1317,6 +1339,29 @@ impl NovaApp {
                     }
                 }
             }
+        }
+        // Une question : on prévient (et la fin de travail n'est pas annoncée deux fois).
+        for (id, bin, question) in asking {
+            done.retain(|(d, _)| *d != id);
+            self.dev.agent_busy_since.remove(&id);
+            if focused_window && visible.contains(&id) {
+                continue;
+            }
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.tree.contains(id)) {
+                tab.activity = Some(Some(true));
+            }
+            if !self.config.dev_agent_notify {
+                continue;
+            }
+            let title = crate::i18n::tf("{} attend votre réponse", &[&self.agent_name(&bin)]);
+            let body = truncate(&question, 120);
+            if !focused_window {
+                platform::notify(&title, &body);
+                if self.config.notify_sound {
+                    platform::play_sound();
+                }
+            }
+            self.toast(format!("{title} · {body}"));
         }
         for (id, bin) in done {
             let seen = focused_window && visible.contains(&id);
@@ -1737,6 +1782,16 @@ impl NovaApp {
                 }
                 DevCmd::OpenFile(p) => self.open_target(Target::File { path: p, line: None, col: None }),
                 DevCmd::ViewFile(p) => self.dev_navigate(Some(p)),
+                DevCmd::AnswerAgent(id, keys) => {
+                    // La question doit être toujours là (pas de touche envoyée « à l'aveugle »).
+                    if self.dev.agent_wait.get(&id).is_some_and(|(_, q)| q.as_ref().is_some_and(|q| q.choices.iter().any(|c| c.keys == keys))) {
+                        if let Some(p) = self.panes.get_mut(&id) {
+                            p.write_input(keys.as_bytes());
+                            // Relu seulement quand l'agent aura de nouveau écrit.
+                            self.dev.agent_wait.insert(id, (p.last_output, None));
+                        }
+                    }
+                }
                 DevCmd::CloseFile => self.dev_navigate(None),
                 DevCmd::SaveFile => self.dev_save_file(),
                 DevCmd::AutoSave => self.dev_save_if_dirty(),
@@ -2249,6 +2304,7 @@ impl NovaApp {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
         let focused = self.focused_id();
+        let ask_color = rgb(self.theme.ansi[3]);
         let new_dir = self.dev_new_tab_dir();
         let palette_key = self.bindings.first_shortcut(Action::CommandPalette);
         let mut left_dy = 0.0;
@@ -2424,15 +2480,20 @@ impl NovaApp {
                         ui.add(egui::Label::new(egui::RichText::new(msg).small().color(dim)).wrap());
                     }
                     for (id, name, sp, busy, since) in &running {
+                        let question = self.dev.agent_wait.get(id).and_then(|(_, q)| q.clone()).filter(|_| !*busy);
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
                         let painter = ui.painter();
-                        if focused == Some(*id) {
+                        if question.is_some() {
+                            painter.rect_filled(rect, 6.0, ask_color.gamma_multiply(if focused == Some(*id) { 0.22 } else { 0.12 }));
+                        } else if focused == Some(*id) {
                             painter.rect_filled(rect, 6.0, fg.gamma_multiply(0.10));
                         } else if resp.hovered() {
                             painter.rect_filled(rect, 6.0, fg.gamma_multiply(0.05));
                         }
                         let c = Pos2::new(rect.left() + 12.0, rect.center().y);
-                        if *busy {
+                        if question.is_some() {
+                            painter.circle_filled(c, 4.0, ask_color);
+                        } else if *busy {
                             let pulse = 0.55 + 0.45 * ((time * 4.0).sin() as f32).abs();
                             painter.circle_filled(c, 4.0, rgb(self.theme.ansi[2]).gamma_multiply(pulse));
                         } else {
@@ -2440,7 +2501,12 @@ impl NovaApp {
                         }
                         // État à droite : un symbole qui tourne au travail, la durée d'inactivité
                         // sinon (cachée si la colonne est trop étroite).
-                        let status_w = if *busy {
+                        let status_w = if question.is_some() {
+                            let c = Pos2::new(rect.right() - 14.0, rect.center().y);
+                            painter.circle_filled(c, 7.0, ask_color);
+                            painter.text(c, egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(11.0), rgb(self.theme.background));
+                            24.0
+                        } else if *busy {
                             paint_spinner(painter, Pos2::new(rect.right() - 14.0, rect.center().y), 5.0, accent, time);
                             22.0
                         } else if rect.width() >= 150.0 {
@@ -2454,13 +2520,36 @@ impl NovaApp {
                         let label = if sp.is_empty() { name.clone() } else { format!("{name}  ·  {sp}") };
                         let g = fit_text(ui, label, egui::FontId::proportional(13.0), fg.gamma_multiply(0.9), rect.width() - 24.0 - status_w - 8.0);
                         ui.painter().galley(Pos2::new(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g, fg);
-                        let tip = if *busy {
+                        let tip = if let Some(q) = &question {
+                            crate::i18n::tf("{} attend votre réponse : {}", &[name, &q.text])
+                        } else if *busy {
                             crate::i18n::tf("{} — au travail (sortie récente)", &[name])
                         } else {
                             crate::i18n::tf("{} — inactif depuis {} : attend peut-être votre réponse", &[name, &fmt_ago(*since)])
                         };
                         if resp.on_hover_text(tip).clicked() {
                             cmds.push(DevCmd::FocusPane(*id));
+                        }
+                        // La question et les réponses rapides, sous la ligne de l'agent.
+                        if let Some(q) = &question {
+                            ui.indent(("agent_q", *id), |ui| {
+                                let g = fit_text(ui, q.text.clone(), egui::FontId::proportional(11.5), fg.gamma_multiply(0.85), ui.available_width() - 4.0);
+                                ui.label(g).on_hover_text(&q.text);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+                                    for ch in q.choices.iter().take(4) {
+                                        let label = truncate(&ch.label, 22);
+                                        let hint = crate::i18n::tf("Répondre « {} » (envoie {})", &[&ch.label, &ch.keys.trim_end_matches('\r')]);
+                                        if ui.add(egui::Button::new(egui::RichText::new(label).small())).on_hover_text(hint).clicked() {
+                                            cmds.push(DevCmd::AnswerAgent(*id, ch.keys.clone()));
+                                        }
+                                    }
+                                    if ui.add(egui::Button::new(egui::RichText::new(t("Voir")).small())).on_hover_text(t("Aller au terminal de l'agent pour répondre")).clicked() {
+                                        cmds.push(DevCmd::FocusPane(*id));
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
                         }
                     }
                 });
