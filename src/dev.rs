@@ -211,6 +211,152 @@ pub(super) struct GitStatus {
     pub root: PathBuf,
     pub changes: Vec<Change>,
     pub error: Option<String>,
+    pub sync: Option<SyncInfo>,
+}
+
+/// Position de la branche par rapport au dépôt distant (d'après le dernier
+/// échange : rien n'est téléchargé pour la calculer).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct SyncInfo {
+    pub branch: String,
+    /// Branche suivie, ex. `origin/main`.
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    /// Dépôt distant à utiliser pour une branche qui n'en suit encore aucune.
+    pub remote: Option<String>,
+    /// Le dépôt a au moins un commit.
+    pub has_commits: bool,
+}
+
+impl SyncInfo {
+    /// Arguments de `git push` (jamais de force).
+    pub fn push_args(&self) -> Option<Vec<String>> {
+        if !self.has_commits || !safe_ref(&self.branch) {
+            return None;
+        }
+        if self.upstream.is_some() {
+            Some(vec!["push".into()])
+        } else {
+            let r = self.remote.as_ref().filter(|r| safe_ref(r))?;
+            Some(vec!["push".into(), "-u".into(), r.clone(), self.branch.clone()])
+        }
+    }
+
+    /// Où partent les commits, pour l'affichage.
+    pub fn target(&self) -> String {
+        self.upstream.clone().unwrap_or_else(|| format!("{}/{}", self.remote.as_deref().unwrap_or("?"), self.branch))
+    }
+}
+
+/// En-tête `## …` de `git status -b --porcelain=v1`.
+pub(super) fn parse_branch_header(h: &str) -> Option<SyncInfo> {
+    let h = h.strip_prefix("## ")?;
+    let mut info = SyncInfo { has_commits: true, ..Default::default() };
+    let (names, track) = match h.find(" [") {
+        Some(i) => (&h[..i], h[i + 2..].trim_end_matches(']')),
+        None => (h, ""),
+    };
+    if let Some(b) = names.strip_prefix("No commits yet on ").or_else(|| names.strip_prefix("Initial commit on ")) {
+        info.branch = b.to_string();
+        info.has_commits = false;
+        return Some(info);
+    }
+    if names.starts_with("HEAD (no branch)") {
+        return None; // HEAD détaché : rien à pousser.
+    }
+    match names.split_once("...") {
+        Some((b, u)) => {
+            info.branch = b.to_string();
+            if track != "gone" {
+                info.upstream = Some(u.to_string());
+            }
+        }
+        None => info.branch = names.to_string(),
+    }
+    for part in track.split(", ") {
+        if let Some(n) = part.strip_prefix("ahead ") {
+            info.ahead = n.parse().unwrap_or(0);
+        } else if let Some(n) = part.strip_prefix("behind ") {
+            info.behind = n.parse().unwrap_or(0);
+        }
+    }
+    Some(info)
+}
+
+/// Envoi (`push`) ou récupération (`pull --ff-only`) en arrière-plan.
+/// Aucune question dans un terminal invisible : un mot de passe demandé fait
+/// échouer l'opération (le menu du bouton propose alors un terminal).
+fn spawn_sync(root: PathBuf, args: Vec<String>) -> Receiver<Result<String, String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let res = (|| {
+            let mut child = git_cmd(&root)
+                .args(&args)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GCM_INTERACTIVE", "never")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|_| t("git est introuvable").to_string())?;
+            // Lecture en parallèle (sinon un gros message bloquerait git).
+            let mut out = child.stdout.take();
+            let mut err = child.stderr.take();
+            let r_out = std::thread::spawn(move || {
+                let mut s = String::new();
+                if let Some(o) = out.as_mut() {
+                    let _ = std::io::Read::read_to_string(o, &mut s);
+                }
+                s
+            });
+            let r_err = std::thread::spawn(move || {
+                let mut s = String::new();
+                if let Some(e) = err.as_mut() {
+                    let _ = std::io::Read::read_to_string(e, &mut s);
+                }
+                s
+            });
+            let start = std::time::Instant::now();
+            let status = loop {
+                if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+                    break st;
+                }
+                if start.elapsed() > Duration::from_secs(120) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(t("Délai dépassé (2 min) : le dépôt distant ne répond pas, ou attend un mot de passe").to_string());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            let text = format!("{}{}", r_out.join().unwrap_or_default(), r_err.join().unwrap_or_default());
+            let text = text.trim().to_string();
+            if status.success() {
+                Ok(text)
+            } else {
+                Err(text)
+            }
+        })();
+        let _ = tx.send(res);
+    });
+    rx
+}
+
+/// Résumé lisible de la sortie de push/pull (dernière ligne utile).
+fn sync_summary(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty() && !l.starts_with("remote:") && !l.starts_with("hint:") && !l.starts_with("To "))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Le dépôt distant a refusé faute d'identifiants (ou d'invite possible).
+fn needs_login(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    ["terminal prompts disabled", "could not read username", "could not read password", "permission denied", "authentication failed", "host key verification failed", "délai dépassé", "403"]
+        .iter()
+        .any(|k| e.contains(k))
 }
 
 /// Ligne de diff colorée.
@@ -272,6 +418,10 @@ enum DevCmd {
     /// Annuler les modifications d'un fichier (après confirmation).
     Discard(PathBuf, String, char),
     Commit,
+    /// Envoyer les commits (après confirmation si réglé ainsi).
+    Push,
+    /// Récupérer les commits distants (avance rapide seulement).
+    Pull,
     RefreshGit,
     Palette,
     /// Enregistrement automatique (sans effet si rien n'a changé).
@@ -308,6 +458,8 @@ pub(super) struct DevState {
     diff_rx: Option<Receiver<(String, Vec<DiffLine>)>>,
     commit_msg: String,
     commit_rx: Option<Receiver<Result<String, String>>>,
+    /// Envoi ou récupération en cours : (envoi ?, résultat).
+    sync_rx: Option<(bool, Receiver<Result<String, String>>)>,
     /// Message de commit en cours de rédaction par l'assistant IA.
     commit_ai: Option<crate::ai::Job>,
     /// `gemini-api` installé (cherché une fois).
@@ -394,6 +546,7 @@ impl DevState {
             diff_rx: None,
             commit_msg: String::new(),
             commit_rx: None,
+            sync_rx: None,
             commit_ai: None,
             gemini_api: None,
             agent_busy_since: HashMap::new(),
@@ -773,9 +926,23 @@ fn spawn_git_status(root: PathBuf) -> Receiver<GitStatus> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut st = GitStatus { root: root.clone(), ..Default::default() };
-        match git_cmd(&root).args(["status", "--porcelain=v1", "-z", "--untracked-files=all"]).output() {
+        match git_cmd(&root).args(["status", "-b", "--porcelain=v1", "-z", "--untracked-files=all"]).output() {
             Ok(o) if o.status.success() => {
-                st.changes = parse_status(&o.stdout);
+                // Première entrée : la branche (« ## main...origin/main [ahead 1] »).
+                let mut body = &o.stdout[..];
+                if body.starts_with(b"## ") {
+                    let end = body.iter().position(|b| *b == 0).unwrap_or(body.len());
+                    st.sync = parse_branch_header(&String::from_utf8_lossy(&body[..end]));
+                    body = &body[(end + 1).min(body.len())..];
+                }
+                if let Some(s) = st.sync.as_mut().filter(|s| s.upstream.is_none()) {
+                    if let Ok(r) = git_cmd(&root).arg("remote").output() {
+                        let names = String::from_utf8_lossy(&r.stdout);
+                        let names: Vec<&str> = names.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                        s.remote = names.iter().find(|n| **n == "origin").or(names.first()).map(|n| n.to_string());
+                    }
+                }
+                st.changes = parse_status(body);
                 for args in [&["diff", "--numstat"][..], &["diff", "--cached", "--numstat"][..]] {
                     if let Ok(o) = git_cmd(&root).args(args).output() {
                         parse_numstat(&String::from_utf8_lossy(&o.stdout), &mut st.changes);
@@ -1421,6 +1588,16 @@ impl NovaApp {
         self.dev.flat_cache = None;
     }
 
+    /// Lance l'envoi (déjà confirmé). Les arguments sont recalculés ici.
+    pub(super) fn dev_push(&mut self, root: PathBuf, sync: &SyncInfo) {
+        if self.dev.sync_rx.is_some() {
+            return;
+        }
+        if let Some(args) = sync.push_args() {
+            self.dev.sync_rx = Some((true, spawn_sync(root, args)));
+        }
+    }
+
     fn ask_discard(&mut self, root: PathBuf, path: String, code: char) {
         self.ask_confirm(ConfirmKind::Discard(root, path, code), Vec::new());
     }
@@ -1635,6 +1812,26 @@ impl NovaApp {
                     }
                     let stage_all = !st.changes.iter().any(|c| c.staged);
                     self.dev.commit_rx = Some(spawn_commit(st.root.clone(), msg, stage_all));
+                }
+                DevCmd::Push => {
+                    let Some(st) = &self.dev.git else { continue };
+                    let Some(sync) = st.sync.clone() else { continue };
+                    if sync.push_args().is_none() {
+                        self.toast(t("Aucun dépôt distant : ajoutez-en un (git remote add origin <adresse>)"));
+                    } else if self.config.dev_push_confirm {
+                        let root = st.root.clone();
+                        self.ask_confirm(ConfirmKind::Push(root, sync), Vec::new());
+                    } else {
+                        let root = st.root.clone();
+                        self.dev_push(root, &sync);
+                    }
+                }
+                DevCmd::Pull => {
+                    let Some(st) = &self.dev.git else { continue };
+                    if self.dev.sync_rx.is_none() && st.sync.as_ref().is_some_and(|s| s.upstream.is_some()) {
+                        let root = st.root.clone();
+                        self.dev.sync_rx = Some((false, spawn_sync(root, vec!["pull".into(), "--ff-only".into()])));
+                    }
                 }
             }
         }
@@ -1906,6 +2103,25 @@ impl NovaApp {
                 self.dev.git_at = -10.0;
             }
         }
+        if let Some((push, rx)) = &self.dev.sync_rx {
+            if let Ok(res) = rx.try_recv() {
+                let push = *push;
+                self.dev.sync_rx = None;
+                match res {
+                    Ok(out) => {
+                        let s = sync_summary(&out);
+                        let msg = if push { t("Commits envoyés") } else { t("Branche à jour") };
+                        self.toast(if s.is_empty() { msg.to_string() } else { format!("{msg} : {}", truncate(&s, 80)) });
+                    }
+                    Err(e) => {
+                        let what = if push { t("Envoi impossible") } else { t("Récupération impossible") };
+                        let hint = if needs_login(&e) { t(" — clic droit sur le bouton : le faire dans un terminal") } else { "" };
+                        self.toast(format!("{what} : {}{hint}", truncate(&sync_summary(&e), 160)));
+                    }
+                }
+                self.dev.git_at = -10.0;
+            }
+        }
         let Some(root) = root else { return };
         let other_root = self.dev.git.as_ref().is_some_and(|g| g.root != root);
         if other_root {
@@ -1920,7 +2136,7 @@ impl NovaApp {
             if root.join(".git").exists() {
                 self.dev.git_rx = Some(spawn_git_status(root.to_path_buf()));
             } else {
-                self.dev.git = Some(GitStatus { root: root.to_path_buf(), changes: Vec::new(), error: Some(t("Ce dossier n'est pas un dépôt git").to_string()) });
+                self.dev.git = Some(GitStatus { root: root.to_path_buf(), changes: Vec::new(), error: Some(t("Ce dossier n'est pas un dépôt git").to_string()), ..Default::default() });
             }
         }
     }
@@ -1938,7 +2154,7 @@ impl NovaApp {
         // Le statut sert aussi à colorer l'arborescence : on le lit dès que la colonne est là.
         let need_git = self.config.dev_right;
         self.dev_poll_git(time, if need_git { space.as_deref() } else { None });
-        if need_git || self.dev.git_rx.is_some() || self.dev.commit_rx.is_some() {
+        if need_git || self.dev.git_rx.is_some() || self.dev.commit_rx.is_some() || self.dev.sync_rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         let mut cmds = Vec::new();
@@ -3001,6 +3217,9 @@ impl NovaApp {
                 ui.label(egui::RichText::new(format!("+{tot_a}")).small().color(green));
             });
         });
+        if let Some(sync) = &st.sync {
+            self.render_sync(ui, &st.root, sync, cmds);
+        }
         if st.changes.is_empty() {
             ui.add_space(8.0);
             ui.label(egui::RichText::new(t("✔ Rien à commiter, l'arbre de travail est propre")).small().color(dim));
@@ -3186,6 +3405,72 @@ impl NovaApp {
                 self.dev.commit_msg = self.dev.commit_msg.trim_end().to_string();
                 cmds.push(DevCmd::Commit);
             }
+        });
+    }
+
+    /// Ligne « branche → distant » avec les boutons Pousser / Tirer.
+    fn render_sync(&mut self, ui: &mut egui::Ui, root: &Path, sync: &SyncInfo, cmds: &mut Vec<DevCmd>) {
+        let fg = rgb(self.theme.foreground);
+        let dim = fg.gamma_multiply(0.55);
+        let busy = self.dev.sync_rx.as_ref().map(|(push, _)| *push);
+        let can_push = sync.push_args().is_some();
+        // Rien à montrer : pas de distant, rien à envoyer.
+        if !can_push && sync.upstream.is_none() {
+            ui.label(egui::RichText::new(t("Aucun dépôt distant")).small().color(dim))
+                .on_hover_text(t("Pour envoyer vos commits : git remote add origin <adresse>"));
+            return;
+        }
+        ui.horizontal(|ui| {
+            let push_label = match (busy, sync.upstream.is_some()) {
+                (Some(true), _) => t("Envoi…").to_string(),
+                (_, false) => t("↑ Publier la branche").to_string(),
+                _ if sync.ahead > 0 => crate::i18n::tf("↑ Pousser ({})", &[&sync.ahead]),
+                _ => t("↑ Pousser").to_string(),
+            };
+            let push_tip = if sync.upstream.is_none() {
+                crate::i18n::tf("Envoie la branche « {} » vers {} et la suit désormais", &[&sync.branch, &sync.target()])
+            } else if sync.ahead > 0 {
+                crate::i18n::tf("Envoie {} commit(s) vers {}", &[&sync.ahead, &sync.target()])
+            } else {
+                crate::i18n::tf("Rien de nouveau à envoyer vers {}", &[&sync.target()])
+            };
+            let enabled = busy.is_none() && can_push && (sync.upstream.is_none() || sync.ahead > 0);
+            let r = ui.add_enabled(enabled, egui::Button::new(push_label)).on_hover_text(&push_tip).on_disabled_hover_text(&push_tip);
+            if r.clicked() {
+                cmds.push(DevCmd::Push);
+            }
+            // Repli : dans un vrai terminal (mot de passe, clé ssh protégée…).
+            if let Some(args) = sync.push_args() {
+                r.context_menu(|ui| {
+                    if ui.button(t("Pousser dans un terminal")).on_hover_text(t("Si un mot de passe ou une phrase de passe est demandé")).clicked() {
+                        cmds.push(DevCmd::RunIn(root.to_path_buf(), format!("git {}", args.join(" ")), t("Envoi").to_string()));
+                        ui.close_menu();
+                    }
+                });
+            }
+            if sync.upstream.is_some() {
+                let pull_label = match busy {
+                    Some(false) => t("Récupération…").to_string(),
+                    _ if sync.behind > 0 => crate::i18n::tf("↓ Tirer ({})", &[&sync.behind]),
+                    _ => t("↓ Tirer").to_string(),
+                };
+                let r = ui
+                    .add_enabled(busy.is_none(), egui::Button::new(pull_label))
+                    .on_hover_text(t("Récupère les nouveaux commits (git pull --ff-only) : refusé plutôt que de créer une fusion"));
+                if r.clicked() {
+                    cmds.push(DevCmd::Pull);
+                }
+                r.context_menu(|ui| {
+                    if ui.button(t("Tirer dans un terminal")).clicked() {
+                        cmds.push(DevCmd::RunIn(root.to_path_buf(), "git pull --ff-only".into(), t("Récupération").to_string()));
+                        ui.close_menu();
+                    }
+                });
+            }
+            if busy.is_some() {
+                ui.spinner();
+            }
+            ui.add(egui::Label::new(egui::RichText::new(format!("→ {}", sync.target())).small().color(dim)).truncate());
         });
     }
 
@@ -3592,6 +3877,74 @@ mod tests {
         assert!(c.contains("-i 'réunion du 3.m4a'") && c.contains("--out 'réunion du 3.transcript.md'"), "{c}");
         assert!(gemini_command(GeminiAct::Explain, Path::new("/p/a\nb"), "m", false).is_none());
         assert_eq!(media_kind(Path::new("x.PDF")), "pdf");
+    }
+
+    #[test]
+    fn branch_header() {
+        let s = parse_branch_header("## main...origin/main [ahead 2, behind 1]").unwrap();
+        assert_eq!((s.branch.as_str(), s.upstream.as_deref(), s.ahead, s.behind), ("main", Some("origin/main"), 2, 1));
+        assert_eq!(s.push_args().unwrap(), vec!["push"]);
+        let s = parse_branch_header("## feat/x").unwrap();
+        assert!(s.upstream.is_none() && s.push_args().is_none()); // pas de distant connu
+        let s = SyncInfo { remote: Some("origin".into()), ..s };
+        assert_eq!(s.push_args().unwrap(), vec!["push", "-u", "origin", "feat/x"]);
+        assert!(parse_branch_header("## main...origin/main [gone]").unwrap().upstream.is_none());
+        assert!(!parse_branch_header("## No commits yet on main").unwrap().has_commits);
+        assert!(parse_branch_header("## HEAD (no branch)").is_none());
+        let bad = SyncInfo { branch: "-x".into(), remote: Some("origin".into()), has_commits: true, ..Default::default() };
+        assert!(bad.push_args().is_none());
+    }
+
+    #[test]
+    fn push_and_pull() {
+        let dir = std::env::temp_dir().join(format!("novaterm-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |at: &Path, args: &[&str]| assert!(git_cmd(at).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&dir, &["init", "-q", "--bare", "remote.git"]);
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        for r in [&a, &b] {
+            std::fs::create_dir_all(r).unwrap();
+            git(r, &["init", "-q", "-b", "main"]);
+            git(r, &["config", "user.email", "t@t"]);
+            git(r, &["config", "user.name", "t"]);
+            git(r, &["remote", "add", "origin", &dir.join("remote.git").display().to_string()]);
+        }
+        let status = |r: &Path| spawn_git_status(r.to_path_buf()).recv().unwrap().sync.unwrap();
+        std::fs::write(a.join("f"), "1").unwrap();
+        git(&a, &["add", "f"]);
+        git(&a, &["commit", "-q", "-m", "un"]);
+        // Branche jamais publiée : push -u.
+        let s = status(&a);
+        assert_eq!((s.upstream.as_deref(), s.remote.as_deref()), (None, Some("origin")));
+        spawn_sync(a.clone(), s.push_args().unwrap()).recv().unwrap().unwrap();
+        let s = status(&a);
+        assert_eq!((s.upstream.as_deref(), s.ahead), (Some("origin/main"), 0));
+        // Un commit de plus : ahead 1, puis poussé.
+        std::fs::write(a.join("f"), "2").unwrap();
+        git(&a, &["commit", "-q", "-am", "deux"]);
+        assert_eq!(status(&a).ahead, 1);
+        spawn_sync(a.clone(), status(&a).push_args().unwrap()).recv().unwrap().unwrap();
+        assert_eq!(status(&a).ahead, 0);
+        // L'autre copie récupère en avance rapide.
+        git(&b, &["fetch", "-q", "origin"]);
+        git(&b, &["checkout", "-q", "-b", "main", "--track", "origin/main"]);
+        std::fs::write(a.join("f"), "3").unwrap();
+        git(&a, &["commit", "-q", "-am", "trois"]);
+        spawn_sync(a.clone(), vec!["push".into()]).recv().unwrap().unwrap();
+        spawn_sync(b.clone(), vec!["pull".into(), "--ff-only".into()]).recv().unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(b.join("f")).unwrap(), "3");
+        // Divergence : pull --ff-only refuse au lieu de fusionner.
+        std::fs::write(b.join("g"), "b").unwrap();
+        git(&b, &["add", "g"]);
+        git(&b, &["commit", "-q", "-m", "b"]);
+        std::fs::write(a.join("f"), "4").unwrap();
+        git(&a, &["commit", "-q", "-am", "quatre"]);
+        spawn_sync(a.clone(), vec!["push".into()]).recv().unwrap().unwrap();
+        assert!(spawn_sync(b.clone(), vec!["pull".into(), "--ff-only".into()]).recv().unwrap().is_err());
+        // Et un push refusé (en retard) remonte une erreur, sans forcer.
+        assert!(spawn_sync(b.clone(), vec!["push".into()]).recv().unwrap().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

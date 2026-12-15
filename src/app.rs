@@ -239,6 +239,8 @@ enum ConfirmKind {
     ImportConfig(Box<Config>),
     /// Annuler les modifications d'un fichier (mode développeur) : (racine, chemin, code git).
     Discard(PathBuf, String, char),
+    /// Envoyer les commits de la branche vers le dépôt distant.
+    Push(PathBuf, dev::SyncInfo),
 }
 
 struct Confirm {
@@ -1409,6 +1411,15 @@ impl NovaApp {
                 },
                 t("Annuler les modifications"),
             ),
+            ConfirmKind::Push(_, s) => (
+                "Pousser vers le dépôt distant ?",
+                if s.upstream.is_some() {
+                    crate::i18n::tf("{} commit(s) de la branche « {} » seront envoyés vers {}. Ils deviendront visibles pour tous ceux qui ont accès à ce dépôt.", &[&s.ahead, &s.branch, &s.target()])
+                } else {
+                    crate::i18n::tf("La branche « {} » sera publiée sur {} et la suivra désormais. Elle deviendra visible pour tous ceux qui ont accès à ce dépôt.", &[&s.branch, &s.target()])
+                },
+                t("Pousser"),
+            ),
             ConfirmKind::ImportConfig(c) => (
                 "Importer cette configuration ?",
                 crate::i18n::tf(
@@ -1479,6 +1490,7 @@ impl NovaApp {
                 }
                 self.dev_refresh();
             }
+            ConfirmKind::Push(root, sync) => self.dev_push(root, &sync),
         }
     }
 

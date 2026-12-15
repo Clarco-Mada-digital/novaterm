@@ -847,6 +847,10 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
         hint(ui, t("Désactivé par défaut : aucun processus n'est lancé pour un simple terminal. Activé, un seul serveur tourne, uniquement pour le fichier ouvert, et seulement s'il est déjà installé."));
         hint(ui, t("Serveurs reconnus : rust-analyzer, pyright / basedpyright / pylsp, typescript-language-server, clangd, gopls, lua-language-server, bash-language-server, taplo, yaml-language-server, vscode-json-language-server."));
     });
+    card(ui, t("Git"), |ui| {
+        ui.checkbox(&mut config.dev_push_confirm, t("Demander confirmation avant de pousser (git push)"));
+        hint(ui, t("Colonne Changements : « ↑ Pousser » envoie vos commits, « ↓ Tirer » récupère ceux du dépôt distant sans jamais créer de fusion. Jamais de push forcé. Si un mot de passe est demandé, clic droit sur le bouton pour le faire dans un terminal."));
+    });
     card(ui, t("Spaces et agents"), |ui| {
         ui.checkbox(&mut config.dev_agent_notify, t("Prévenir quand un agent a fini ou attend ma réponse"));
         hint(ui, t("Notification du bureau si NovaTerm est en arrière-plan, pastille sur l'onglet sinon."));

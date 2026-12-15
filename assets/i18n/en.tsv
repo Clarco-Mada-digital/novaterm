@@ -1025,3 +1025,35 @@ Erreurs soulignées et complétion (Ctrl+Espace)	Underlined errors and completio
 Désactivé par défaut : aucun processus n'est lancé pour un simple terminal. Activé, un seul serveur tourne, uniquement pour le fichier ouvert, et seulement s'il est déjà installé.	Off by default: nothing is started for a plain terminal. When on, a single server runs, only for the open file, and only if it is already installed.
 Serveurs reconnus : rust-analyzer, pyright / basedpyright / pylsp, typescript-language-server, clangd, gopls, lua-language-server, bash-language-server, taplo, yaml-language-server, vscode-json-language-server.	Supported servers: rust-analyzer, pyright / basedpyright / pylsp, typescript-language-server, clangd, gopls, lua-language-server, bash-language-server, taplo, yaml-language-server, vscode-json-language-server.
  — démarrage…	 — starting…
+Envoi impossible	Push failed
+Récupération impossible	Pull failed
+Commits envoyés	Commits pushed
+Branche à jour	Branch up to date
+ — clic droit sur le bouton : le faire dans un terminal	 — right-click the button to do it in a terminal
+Délai dépassé (2 min) : le dépôt distant ne répond pas, ou attend un mot de passe	Timed out (2 min): the remote is not responding, or is waiting for a password
+Aucun dépôt distant : ajoutez-en un (git remote add origin <adresse>)	No remote: add one (git remote add origin <url>)
+Aucun dépôt distant	No remote
+Pour envoyer vos commits : git remote add origin <adresse>	To push your commits: git remote add origin <url>
+Envoi…	Pushing…
+↑ Publier la branche	↑ Publish branch
+↑ Pousser ({})	↑ Push ({})
+↑ Pousser	↑ Push
+Envoie la branche « {} » vers {} et la suit désormais	Pushes branch "{}" to {} and tracks it from now on
+Envoie {} commit(s) vers {}	Pushes {} commit(s) to {}
+Rien de nouveau à envoyer vers {}	Nothing new to push to {}
+Pousser dans un terminal	Push in a terminal
+Si un mot de passe ou une phrase de passe est demandé	If a password or passphrase is asked for
+Envoi	Push
+Récupération…	Pulling…
+↓ Tirer ({})	↓ Pull ({})
+↓ Tirer	↓ Pull
+Récupère les nouveaux commits (git pull --ff-only) : refusé plutôt que de créer une fusion	Fetches new commits (git pull --ff-only): refused rather than creating a merge
+Tirer dans un terminal	Pull in a terminal
+Récupération	Pull
+Pousser vers le dépôt distant ?	Push to the remote?
+{} commit(s) de la branche « {} » seront envoyés vers {}. Ils deviendront visibles pour tous ceux qui ont accès à ce dépôt.	{} commit(s) from branch "{}" will be pushed to {}. They will be visible to everyone with access to this repository.
+La branche « {} » sera publiée sur {} et la suivra désormais. Elle deviendra visible pour tous ceux qui ont accès à ce dépôt.	Branch "{}" will be published to {} and track it from now on. It will be visible to everyone with access to this repository.
+Pousser	Push
+Git	Git
+Demander confirmation avant de pousser (git push)	Ask for confirmation before pushing (git push)
+Colonne Changements : « ↑ Pousser » envoie vos commits, « ↓ Tirer » récupère ceux du dépôt distant sans jamais créer de fusion. Jamais de push forcé. Si un mot de passe est demandé, clic droit sur le bouton pour le faire dans un terminal.	Changes column: "↑ Push" sends your commits, "↓ Pull" fetches the remote's without ever creating a merge. Never a force push. If a password is asked for, right-click the button to do it in a terminal.
