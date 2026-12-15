@@ -154,7 +154,7 @@ const PUBKEY: &str = include_str!("../assets/minisign.pub");
 
 /// Clé publique utilisable, ou `None` si le projet n'en a pas encore.
 fn public_key() -> Option<minisign_verify::PublicKey> {
-    minisign_verify::PublicKey::decode(PUBKEY.lines().find(|l| !l.starts_with("untrusted comment:") && !l.trim().is_empty())?.trim()).ok()
+    minisign_verify::PublicKey::from_base64(PUBKEY.lines().find(|l| !l.starts_with("untrusted comment:") && !l.trim().is_empty())?.trim()).ok()
 }
 
 /// Vérifie la signature minisign des sommes de contrôle.
@@ -334,6 +334,16 @@ mod tests {
 
     /// La clé livrée doit être soit un vrai marqueur « à remplacer », soit une clé
     /// valide : un fichier à moitié rempli passerait sinon inaperçu.
+    #[test]
+    fn real_signature_verifies() {
+        // Signature faite avec la vraie clé privée (hors dépôt) sur ce contenu.
+        let key = public_key().expect("clé publique valide");
+        let sums = b"abc  fichier\n";
+        let sig = include_bytes!("../tests/data/sums.txt.minisig");
+        assert!(verify_sums_with(Some(&key), sums, Some(sig)).is_ok());
+        assert!(verify_sums_with(Some(&key), b"abd  fichier\n", Some(sig)).is_err());
+    }
+
     #[test]
     fn public_key_file_is_coherent() {
         let marqueur = PUBKEY.contains("REMPLACEZ_CETTE_LIGNE");
