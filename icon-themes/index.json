@@ -1,0 +1,14 @@
+{
+  "themes": [
+    {
+      "id": "material",
+      "name": "Material Icon Theme",
+      "description": "Plus de 1 200 icônes colorées : langages, frameworks, fichiers de configuration et dossiers.",
+      "author": "Material Extensions (Philipp Kief)",
+      "license": "MIT",
+      "version": "5.41.0",
+      "url": "material/",
+      "manifest": "dist/material-icons.json"
+    }
+  ]
+}

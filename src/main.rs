@@ -28,6 +28,7 @@ mod layout;
 mod links;
 mod lsp;
 mod platform;
+mod file_icons;
 mod project_file;
 mod share;
 mod quake;

@@ -339,6 +339,8 @@ pub struct NovaApp {
     fullscreen: bool,
     /// Mode présentation actif : facteur de zoom d'avant.
     presenting: Option<f32>,
+    /// Icônes des fichiers (mode développeur).
+    icons: crate::file_icons::IconStore,
     /// Partage en lecture seule en cours.
     share: Option<crate::share::Share>,
     share_seen: Option<std::time::Instant>,
@@ -679,6 +681,7 @@ impl NovaApp {
             pane_rects: Vec::new(),
             fullscreen: config.start_fullscreen,
             presenting: None,
+            icons: crate::file_icons::IconStore::new(ctx.clone()),
             share: None,
             share_seen: None,
             share_read: std::time::Instant::now(),
@@ -1604,6 +1607,7 @@ impl NovaApp {
         config.dev_resume_agents = self.config.dev_resume_agents;
         // Ni la liste des fichiers de projet acceptés.
         config.trusted_projects = self.config.trusted_projects.clone();
+        config.icon_catalog_url = self.config.icon_catalog_url.clone();
         self.config = config;
         self.config_dirty = true;
         self.toast(t("Configuration importée"));
@@ -5430,6 +5434,11 @@ impl eframe::App for NovaApp {
         self.render_update_banner(ctx);
         self.dev_scan(time);
         self.agent_ctl_poll();
+        if self.config.dev_mode {
+            let bg = self.theme.background;
+            let light = 0.299 * bg[0] as f32 + 0.587 * bg[1] as f32 + 0.114 * bg[2] as f32 > 140.0;
+            self.icons.sync(&self.config.file_icons, &self.config.icon_catalog_url, light);
+        }
         self.render_dev_panels(ctx, time);
         self.render_tab_bar(ctx);
         self.render_dev_header(ctx, time);
@@ -5461,6 +5470,27 @@ impl eframe::App for NovaApp {
                     tabs: self.tabs.len(),
                     agent_listening: self.agent_ctl.listening(),
                     agent_log: self.agent_ctl.log_lines(),
+                    icon_catalog: match &self.icons.catalog {
+                        crate::file_icons::CatalogState::Ready(v) => Some(Ok(v
+                            .iter()
+                            .map(|e| {
+                                let mut d = e.description.clone();
+                                for extra in [&e.author, &e.license] {
+                                    if !extra.is_empty() {
+                                        d = if d.is_empty() { extra.clone() } else { format!("{d} · {extra}") };
+                                    }
+                                }
+                                (e.id.clone(), e.name.clone(), d)
+                            })
+                            .collect())),
+                        crate::file_icons::CatalogState::Failed(e) => Some(Err(e.clone())),
+                        _ => None,
+                    },
+                    icon_catalog_loading: matches!(self.icons.catalog, crate::file_icons::CatalogState::Loading),
+                    icon_local: crate::file_icons::local_themes(),
+                    icon_status: self.icons.status(),
+                    icon_cache_bytes: self.icons.cache_size(),
+                    icon_samples: crate::file_icons::SAMPLES.iter().map(|(n, d)| self.icons.texture_for(n, *d)).collect(),
                 }
             };
             settings::show(
@@ -5490,6 +5520,18 @@ impl eframe::App for NovaApp {
         }
         if let Some(i) = out.open_profile {
             self.open_profile(i);
+        }
+        if out.icons_catalog {
+            self.icons.refresh_catalog();
+        }
+        if out.icons_clear {
+            self.icons.clear_cache();
+        }
+        if out.icons_folder {
+            if let Some(dir) = crate::file_icons::local_root() {
+                let _ = std::fs::create_dir_all(&dir);
+                platform::open(&dir.display().to_string());
+            }
         }
         if let Some(i) = out.run_snippet {
             self.run_snippet(i);

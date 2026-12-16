@@ -190,6 +190,9 @@ pub struct AiSettingsUi {
 }
 
 /// Informations d'état affichées dans les paramètres.
+/// Thème du catalogue d'icônes : (id, nom, détail).
+pub type IconThemeInfo = (String, String, String);
+
 pub struct SettingsInfo {
     pub history_len: usize,
     pub history_loading: bool,
@@ -202,6 +205,14 @@ pub struct SettingsInfo {
     pub agent_listening: bool,
     /// Dernières actions des agents (texte, acceptée ?), la plus récente d'abord.
     pub agent_log: Vec<(String, bool)>,
+    /// Icônes des fichiers : catalogue (None : pas encore demandé), erreur, thèmes locaux…
+    pub icon_catalog: Option<Result<Vec<IconThemeInfo>, String>>,
+    pub icon_catalog_loading: bool,
+    pub icon_local: Vec<(String, String)>,
+    pub icon_status: String,
+    pub icon_cache_bytes: u64,
+    /// Textures du thème pour `file_icons::SAMPLES` (None : icône intégrée).
+    pub icon_samples: Vec<Option<egui::TextureId>>,
 }
 
 /// Demandes de la fenêtre de paramètres à l'application.
@@ -214,6 +225,99 @@ pub struct SettingsOut {
     pub install_quake_shortcut: bool,
     pub remove_quake_shortcut: bool,
     pub run_snippet: Option<usize>,
+    pub icons_catalog: bool,
+    pub icons_clear: bool,
+    pub icons_folder: bool,
+}
+
+/// Réglage des icônes : aperçu, jeu intégré, thèmes du catalogue et thèmes locaux.
+fn icons_card(ui: &mut egui::Ui, config: &mut Config, info: &SettingsInfo, out: &mut SettingsOut) {
+    hint(ui, t("Le jeu intégré est dessiné par NovaTerm : rien à télécharger. Un thème (format des thèmes d'icônes de VS Code) ne télécharge que les icônes réellement affichées, une seule fois."));
+    // Aperçu du choix actuel.
+    let fg = ui.visuals().text_color();
+    let accent = ui.visuals().selection.bg_fill;
+    let bg = ui.visuals().panel_fill;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(10.0, 6.0);
+        for (i, (name, is_dir)) in crate::file_icons::SAMPLES.iter().enumerate() {
+            // Une pastille (icône + nom) d'un seul tenant : la ligne passe à la suivante entre deux.
+            let galley = ui.painter().layout_no_wrap(name.to_string(), egui::TextStyle::Small.resolve(ui.style()), fg);
+            let (chip, _) = ui.allocate_exact_size(egui::vec2(20.0 + galley.size().x, 16.0), egui::Sense::hover());
+            let rect = egui::Rect::from_min_size(chip.min, egui::vec2(16.0, 16.0));
+            let p = ui.painter();
+            match (config.file_icons.as_str(), info.icon_samples.get(i).copied().flatten()) {
+                ("simple", _) => crate::file_icons::paint_simple(p, rect.center(), *is_dir, fg.gamma_multiply(0.6)),
+                (_, Some(tex)) => {
+                    p.image(tex, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                _ => crate::file_icons::paint_builtin(p, rect, crate::file_icons::builtin_for(name, *is_dir), false, accent, bg),
+            }
+            p.galley(egui::pos2(chip.min.x + 20.0, chip.center().y - galley.size().y / 2.0), galley, fg);
+        }
+    });
+    ui.add_space(6.0);
+    ui.radio_value(&mut config.file_icons, "builtin".to_string(), t("Intégré — NovaTerm (recommandé, hors ligne)"));
+    ui.radio_value(&mut config.file_icons, "simple".to_string(), t("Simple — contours monochromes"));
+    ui.add_space(4.0);
+    ui.label(RichText::new(t("Thèmes à télécharger")).strong());
+    if info.icon_catalog.is_none() && !info.icon_catalog_loading {
+        out.icons_catalog = true;
+    }
+    if info.icon_catalog_loading {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new(t("Chargement du catalogue…")).small());
+        });
+    }
+    match &info.icon_catalog {
+        Some(Ok(list)) if list.is_empty() => hint(ui, t("Le catalogue ne propose aucun thème.")),
+        Some(Ok(list)) => {
+            for (id, name, detail) in list {
+                ui.radio_value(&mut config.file_icons, id.clone(), name.as_str()).on_hover_text(detail.as_str());
+                if !detail.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(detail).small().color(Color32::GRAY)).truncate());
+                }
+            }
+        }
+        Some(Err(e)) => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(crate::i18n::tf("Catalogue indisponible : {}", &[e])).small().color(Color32::from_rgb(230, 180, 90)));
+                if ui.small_button(t("Réessayer")).clicked() {
+                    out.icons_catalog = true;
+                }
+            });
+        }
+        None => {}
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(t("Thèmes locaux")).strong());
+    if info.icon_local.is_empty() {
+        hint(ui, t("Posez un thème d'icônes VS Code (son .json et ses icônes SVG) dans un sous-dossier du dossier des thèmes."));
+    }
+    for (id, name) in &info.icon_local {
+        ui.radio_value(&mut config.file_icons, id.clone(), name.as_str());
+    }
+    if ui.small_button(t("Ouvrir le dossier des thèmes")).clicked() {
+        out.icons_folder = true;
+    }
+    if !info.icon_status.is_empty() {
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(&info.icon_status).small()).wrap());
+    }
+    egui::CollapsingHeader::new(t("Avancé")).id_salt("icons_adv").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(t("Catalogue"));
+            let r = ui.add(egui::TextEdit::singleline(&mut config.icon_catalog_url).hint_text(crate::file_icons::DEFAULT_CATALOG).desired_width(320.0));
+            if r.lost_focus() {
+                out.icons_catalog = true;
+            }
+        });
+        hint(ui, t("Adresse d'un index.json (HTTPS) : par exemple celui de votre propre dépôt GitHub."));
+        let kb = info.icon_cache_bytes.div_ceil(1024);
+        if ui.button(crate::i18n::tf("Vider le cache des icônes ({} Ko)", &[&kb])).clicked() {
+            out.icons_clear = true;
+        }
+    });
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
@@ -785,6 +889,7 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
         });
         hint(ui, t("L'éditeur externe se règle dans Liens & éditeur."));
     });
+    card(ui, t("Icônes des fichiers"), |ui| icons_card(ui, config, info, out));
     card(ui, t("Éditeur : police"), |ui| {
         let current = if config.editor_font_family.is_empty() { t("Celle du terminal").to_string() } else { config.editor_font_family.clone() };
         match catalog {
@@ -1051,6 +1156,7 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
             config.dev_right_changes = d.dev_right_changes;
             config.dev_panel_opacity = d.dev_panel_opacity;
             config.dev_show_hidden = d.dev_show_hidden;
+            config.file_icons = d.file_icons.clone();
             config.dev_filter_tabs = d.dev_filter_tabs;
             config.dev_open_inline = d.dev_open_inline;
             config.dev_agents_hidden.clear();

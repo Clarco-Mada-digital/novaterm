@@ -3061,6 +3061,7 @@ impl NovaApp {
         let fg = rgb(self.theme.foreground);
         let dim = fg.gamma_multiply(0.55);
         let rows = self.dev.flatten(root, time, self.config.dev_show_hidden);
+        let (accent, bg) = (rgb(self.theme.cursor), rgb(self.theme.background));
         // Couleur git des fichiers (si le statut de ce dépôt est connu).
         let mut git_marks: HashMap<PathBuf, char> = HashMap::new();
         if let Some(g) = self.dev.git.as_ref().filter(|g| g.root == root) {
@@ -3095,7 +3096,10 @@ impl NovaApp {
                     let open = self.dev.expanded.contains(&e.path);
                     painter.text(Pos2::new(x + 5.0, cy), egui::Align2::CENTER_CENTER, if open { "▾" } else { "▸" }, egui::FontId::proportional(11.0), dim);
                 }
-                paint_fs_icon(painter, Pos2::new(x + 20.0, cy), e.is_dir, dim);
+                let open = e.is_dir && self.dev.expanded.contains(&e.path);
+                let parent = e.path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy());
+                let icon = Rect::from_center_size(Pos2::new(x + 20.0, cy), Vec2::splat(16.0));
+                self.icons.paint(painter, icon, &e.name, parent.as_deref(), e.is_dir, open, accent, fg, bg);
                 let color = git_marks.get(&e.path).map(|c| mark_color(*c)).unwrap_or(if e.is_dir { fg } else { fg.gamma_multiply(0.85) });
                 let clip = Rect::from_min_max(rect.min, Pos2::new(rect.right() - 4.0, rect.max.y));
                 painter.with_clip_rect(clip).text(Pos2::new(x + 32.0, cy), egui::Align2::LEFT_CENTER, &e.name, egui::FontId::proportional(13.0), color);
@@ -3226,6 +3230,8 @@ impl NovaApp {
                     cmds.push(DevCmd::SaveFile);
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let (icon, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    self.icons.paint(ui.painter(), icon, &display_name(&path), None, false, false, rgb(self.theme.cursor), fg, rgb(self.theme.background));
                     let mut name = egui::RichText::new(display_name(&path)).strong().color(fg);
                     if dirty {
                         name = egui::RichText::new(format!("● {}", display_name(&path))).strong().color(warn);
@@ -3791,7 +3797,10 @@ impl NovaApp {
                 job.append(&file, 0.0, egui::TextFormat::simple(egui::FontId::proportional(12.5), fg));
                 let galley = painter.layout_job(job);
                 let clip = Rect::from_min_max(rect.min, Pos2::new(rect.right() - stats_w - 10.0, rect.max.y));
-                painter.with_clip_rect(clip).galley(Pos2::new(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+                let icon = Rect::from_center_size(Pos2::new(rect.left() + 29.0, rect.center().y), Vec2::splat(14.0));
+                let parent = dir.trim_end_matches('/').rsplit('/').next().filter(|p| !p.is_empty());
+                self.icons.paint(painter, icon, &file, parent, false, false, rgb(self.theme.cursor), fg, rgb(self.theme.background));
+                painter.with_clip_rect(clip).galley(Pos2::new(rect.left() + 40.0, rect.center().y - galley.size().y / 2.0), galley, fg);
                 painter.text(Pos2::new(rect.right() - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, stats, egui::FontId::monospace(11.0), dim);
                 let tip = if c.staged { t("Indexé (git add)") } else { t("Non indexé") };
                 let resp = resp.on_hover_text(format!("{} — {tip}", c.path));

@@ -430,6 +430,10 @@ pub struct Config {
     pub dev_spaces: Vec<String>,
     /// Montrer les fichiers cachés (.env, .github…) dans l'arborescence.
     pub dev_show_hidden: bool,
+    /// Icônes des fichiers : « builtin » (jeu intégré), « simple » (contours), ou l'id d'un thème.
+    pub file_icons: String,
+    /// Catalogue des thèmes d'icônes téléchargeables (vide : celui de NovaTerm).
+    pub icon_catalog_url: String,
     /// N'afficher dans la barre d'onglets que les onglets du Space actif.
     pub dev_filter_tabs: bool,
     /// Agents supplémentaires, un par ligne : « Nom = commande ».
@@ -715,6 +719,8 @@ impl Default for Config {
             dev_panel_opacity: 0.55,
             dev_spaces: Vec::new(),
             dev_show_hidden: true,
+            file_icons: "builtin".into(),
+            icon_catalog_url: String::new(),
             dev_filter_tabs: true,
             dev_agents_extra: String::new(),
             dev_agents_hidden: Vec::new(),

@@ -1288,3 +1288,24 @@ Mono	Mono
 ⚠ Environ {} Mo de mémoire par panneau à cette valeur (fenêtre large).	⚠ About {} MB of memory per pane at this value (wide window).
 Environ {} Mo de mémoire par panneau (fenêtre large).	About {} MB of memory per pane (wide window).
 Avec cmd, la demande ne peut contenir ni %, ni !, ni guillemet (utilisez PowerShell)	With cmd, the request cannot contain %, ! or double quotes (use PowerShell)
+« {} » n'est pas dans le catalogue	"{}" is not in the catalog
+Chargement du thème…	Loading theme…
+dossier local	local folder
+téléchargé à la demande	downloaded on demand
+{} icônes disponibles · {} affichées · {}	{} icons available · {} shown · {}
+Thème indisponible : {} (icônes intégrées utilisées)	Theme unavailable: {} (built-in icons used)
+Le jeu intégré est dessiné par NovaTerm : rien à télécharger. Un thème (format des thèmes d'icônes de VS Code) ne télécharge que les icônes réellement affichées, une seule fois.	The built-in set is drawn by NovaTerm: nothing to download. A theme (VS Code icon theme format) only downloads the icons actually shown, once.
+Intégré — NovaTerm (recommandé, hors ligne)	Built-in — NovaTerm (recommended, offline)
+Simple — contours monochromes	Simple — monochrome outlines
+Thèmes à télécharger	Downloadable themes
+Chargement du catalogue…	Loading catalog…
+Le catalogue ne propose aucun thème.	The catalog offers no themes.
+Catalogue indisponible : {}	Catalog unavailable: {}
+Thèmes locaux	Local themes
+Posez un thème d'icônes VS Code (son .json et ses icônes SVG) dans un sous-dossier du dossier des thèmes.	Put a VS Code icon theme (its .json and SVG icons) in a subfolder of the themes folder.
+Ouvrir le dossier des thèmes	Open the themes folder
+Catalogue	Catalog
+Adresse d'un index.json (HTTPS) : par exemple celui de votre propre dépôt GitHub.	Address of an index.json (HTTPS): for example from your own GitHub repository.
+Vider le cache des icônes ({} Ko)	Clear icon cache ({} KB)
+Icônes des fichiers	File icons
+Serveur de langage arrêté	Language server stopped
