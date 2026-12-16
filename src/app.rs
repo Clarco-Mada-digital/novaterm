@@ -5487,7 +5487,7 @@ impl eframe::App for NovaApp {
                         _ => None,
                     },
                     icon_catalog_loading: matches!(self.icons.catalog, crate::file_icons::CatalogState::Loading),
-                    icon_local: crate::file_icons::local_themes(),
+                    icon_local: self.icons.local_themes(),
                     icon_status: self.icons.status(),
                     icon_cache_bytes: self.icons.cache_size(),
                     icon_samples: crate::file_icons::SAMPLES.iter().map(|(n, d)| self.icons.texture_for(n, *d)).collect(),

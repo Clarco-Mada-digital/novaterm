@@ -168,8 +168,9 @@ pub fn open(target: &str) {
         }
     }
     let result = if cfg!(windows) {
-        // Repli : « start » a besoin d'un titre vide avant la cible.
-        hidden_command("cmd").args(["/C", "start", "", target]).spawn()
+        // Repli : explorer, et surtout pas « cmd /C start » : cmd interpréterait
+        // & | ^ d'un lien (https://x/?a&calc lancerait calc).
+        Command::new("explorer").arg(target).spawn()
     } else if cfg!(target_os = "macos") {
         Command::new("open").arg(target).spawn()
     } else {

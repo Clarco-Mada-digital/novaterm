@@ -719,7 +719,7 @@ Export impossible : {}	Export failed: {}
 Dossier personnel introuvable	Home folder not found
 Édition de la ligne : Ctrl+Retour efface le mot précédent, Ctrl+Suppr le mot suivant, Ctrl+Maj+Suppr toute la ligne. Fonctionne avec bash, zsh, fish, nu et PowerShell (cmd ne sait pas éditer par mot).	Line editing: Ctrl+Backspace deletes the previous word, Ctrl+Delete the next one, Ctrl+Shift+Delete the whole line. Works with bash, zsh, fish, nu and PowerShell (cmd has no word editing).
 ✨ suggestions : par le shell	✨ suggestions: from the shell
-⚠ Le shell fournit déjà des suggestions (zsh-autosuggestions, prédiction PSReadLine…) :                  NovaTerm le laisse faire dans ce panneau.	⚠ The shell already provides suggestions (zsh-autosuggestions, PSReadLine prediction…): NovaTerm stands back in this pane.
+⚠ Le shell fournit déjà des suggestions (zsh-autosuggestions, prédiction PSReadLine…) : NovaTerm le laisse faire dans ce panneau.	⚠ The shell already provides suggestions (zsh-autosuggestions, PSReadLine prediction…): NovaTerm stands back in this pane.
 # Mode développeur
 AGENTS	AGENTS
 SPACES	SPACES
@@ -734,7 +734,6 @@ Aller dans ce dossier (cd)	Go to this folder (cd)
 Aucun : les Spaces viennent des dossiers de vos onglets. « + » dans la colonne pour en ajouter.	None: Spaces come from your tabs' folders. Use “+” in the sidebar to add one.
 Aucun Space	No Space
 Aucun agent d'IA détecté	No AI agent found
-Aucun agent d'IA trouvé sur cet ordinateur (Paramètres → Fenêtre pour en ajouter).	No AI agent found on this computer (Settings → Window to add one).
 Aucun agent lancé. « + » pour en démarrer un.	No agent running. Use “+” to start one.
 Aucune différence textuelle	No textual difference
 Ce dossier n'est pas un dépôt git	This folder is not a git repository
@@ -757,7 +756,6 @@ Copier le chemin	Copy path
 Disposition	Layout
 Dossier courant inconnu	Current folder unknown
 Dossier vide ou illisible	Empty or unreadable folder
-Double-clic : ouvrir · clic droit : insérer le chemin…	Double-click: open · right-click: insert path…
 Développeur	Developer
 Fichier binaire	Binary file
 Fichiers	Files
@@ -784,7 +782,6 @@ Nouveau terminal ici	New terminal here
 Nouveau terminal ou agent d'IA	New terminal or AI agent
 Opacité des colonnes	Sidebar opacity
 Ouvrir le dossier	Open folder
-Paramètres → Fenêtre → Mode développeur	Settings → Window → Developer mode
 Recherche des agents installés…	Looking for installed agents…
 Retirer de la liste	Remove from the list
 Réafficher	Show again
@@ -1309,3 +1306,7 @@ Adresse d'un index.json (HTTPS) : par exemple celui de votre propre dépôt GitH
 Vider le cache des icônes ({} Ko)	Clear icon cache ({} KB)
 Icônes des fichiers	File icons
 Serveur de langage arrêté	Language server stopped
+Il contient du texte venu du presse-papiers ou de la sélection :\n\n{}	It contains text from the clipboard or the selection:\n\n{}
+Exécuter	Run
+Elle changerait le programme lancé dans chaque onglet :\n\n{}\n\nN'importez une configuration que si vous savez d'où elle vient.	It would change the program launched in every tab:\n\n{}\n\nOnly import a configuration if you know where it comes from.
+Importer	Import

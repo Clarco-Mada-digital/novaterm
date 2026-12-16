@@ -385,9 +385,15 @@ pub(super) enum DiffLine {
 }
 
 /// Fenêtre « Ajouter un Space ».
+/// Sous-dossier proposé : chemin, dépôt git ?
+type SubDir = (PathBuf, bool);
+
 struct SpacePicker {
     dir: PathBuf,
     path_text: String,
+    /// Sous-dossiers de `dir` (chemin, dépôt git ?), relus au plus toutes les 2 s :
+    /// pas de lecture du disque à chaque image.
+    listing: Option<(PathBuf, std::time::Instant, Vec<SubDir>)>,
 }
 
 /// Actions du mode développeur proposées dans la palette.
@@ -2100,7 +2106,7 @@ impl NovaApp {
                 }
                 DevCmd::AddSpaceDialog => {
                     let start = self.active_space().and_then(|s| s.parent().map(PathBuf::from)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
-                    self.dev.picker = Some(SpacePicker { path_text: start.display().to_string(), dir: start });
+                    self.dev.picker = Some(SpacePicker { path_text: start.display().to_string(), dir: start, listing: None });
                 }
                 DevCmd::Settings => {
                     // Directement sur la page du mode développeur (agents, éditeur…).
@@ -4045,14 +4051,22 @@ impl NovaApp {
                     }
                 });
                 ui.separator();
-                let mut subdirs: Vec<PathBuf> = std::fs::read_dir(&picker.dir)
-                    .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !display_name(p).starts_with('.')).collect())
-                    .unwrap_or_default();
-                subdirs.sort_by_key(|p| display_name(p).to_lowercase());
+                let stale = picker.listing.as_ref().is_none_or(|(d, at, _)| *d != picker.dir || at.elapsed() >= Duration::from_secs(2));
+                if stale {
+                    let mut v: Vec<(PathBuf, bool)> = std::fs::read_dir(&picker.dir)
+                        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !display_name(p).starts_with('.')).map(|p| {
+                            let git = p.join(".git").exists();
+                            (p, git)
+                        }).collect())
+                        .unwrap_or_default();
+                    v.sort_by_key(|(p, _)| display_name(p).to_lowercase());
+                    picker.listing = Some((picker.dir.clone(), std::time::Instant::now(), v));
+                }
+                let subdirs = picker.listing.as_ref().map(|(_, _, v)| v.clone()).unwrap_or_default();
                 let list_h = (ui.available_height() - 40.0).max(80.0);
                 egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
-                    for d in subdirs {
-                        let git = if d.join(".git").exists() { "   (git)" } else { "" };
+                    for (d, is_git) in subdirs {
+                        let git = if is_git { "   (git)" } else { "" };
                         let r = ui.selectable_label(false, format!("▸ {}{git}", display_name(&d)));
                         if r.double_clicked() {
                             cmds.push(DevCmd::PinSpace(d.clone()));

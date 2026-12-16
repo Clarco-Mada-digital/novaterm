@@ -191,19 +191,36 @@ pub fn detect_editor() -> String {
 }
 
 /// Commande à lancer pour un fichier (None = ouverture système).
+/// Chemin à insérer dans la commande de l'éditeur, ou None s'il ne peut pas l'être
+/// sans risque. `shell` : la commande est tapée dans un shell.
+fn quote_path(p: &str, shell: bool) -> Option<String> {
+    if p.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    if p.chars().all(|c| c.is_alphanumeric() || "/._-+~:@,=".contains(c) || (cfg!(windows) && c == '\\')) {
+        return Some(p.to_string());
+    }
+    if shell && !cfg!(windows) {
+        // Apostrophes POSIX : aucune substitution ($(), `…`, $VAR).
+        return Some(format!("'{}'", p.replace('\'', "'\\''")));
+    }
+    // Guillemets doubles (découpage des arguments, ou shell Windows) : aucun moyen
+    // sûr d'y échapper « " », et cmd ou PowerShell y développent encore % $ ` !.
+    if p.contains(['"', '%', '$', '`', '!']) || (shell && p.contains(['\'', '\u{2018}', '\u{2019}'])) {
+        return None;
+    }
+    Some(format!("\"{p}\""))
+}
+
 pub fn editor_command(template: &str, path: &Path, line: Option<u32>, col: Option<u32>) -> Option<String> {
     let t = template.trim();
     if t.is_empty() || path.is_dir() {
         return None;
     }
-    let quoted = {
-        let p = path.display().to_string();
-        if p.contains(' ') {
-            format!("\"{p}\"")
-        } else {
-            p
-        }
-    };
+    // « @tab » : la ligne est tapée dans un shell. Le chemin vient de la sortie du
+    // terminal (un nom de fichier d'un dépôt cloné, par exemple) : il ne doit rien
+    // pouvoir exécuter ni ajouter d'option à l'éditeur.
+    let quoted = quote_path(&path.display().to_string(), t.starts_with("@tab "))?;
     Some(
         t.replace("{file}", &quoted)
             .replace("{line}", &line.unwrap_or(1).to_string())
@@ -217,6 +234,21 @@ mod tests {
 
     fn chars(s: &str) -> Vec<char> {
         s.chars().collect()
+    }
+
+    #[test]
+    fn editor_paths_are_inert() {
+        let p = |s: &str| std::path::PathBuf::from(s);
+        assert_eq!(editor_command("code -g {file}:{line}", &p("/a/b.rs"), Some(3), None).unwrap(), "code -g /a/b.rs:3");
+        assert_eq!(editor_command("code {file}", &p("/a/mon fichier.rs"), None, None).unwrap(), "code \"/a/mon fichier.rs\"");
+        // Un guillemet ajouterait des arguments à l'éditeur : refusé.
+        assert!(editor_command("vim {file}", &p("/a/x\" -c \"!id.rs"), None, None).is_none());
+        if !cfg!(windows) {
+            // Tapé dans un shell : rien n'est exécuté.
+            assert_eq!(editor_command("@tab vim {file}", &p("/a/$(id).rs"), None, None).unwrap(), "@tab vim '/a/$(id).rs'");
+            assert_eq!(editor_command("@tab vim {file}", &p("/a/it's;id"), None, None).unwrap(), "@tab vim '/a/it'\\''s;id'");
+        }
+        assert!(editor_command("@tab vim {file}", &p("/a/b\nc"), None, None).is_none());
     }
 
     #[test]

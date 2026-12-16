@@ -973,6 +973,9 @@ pub enum CatalogState {
     Failed(String),
 }
 
+/// Thème local : (id, nom affiché).
+pub type LocalTheme = (String, String);
+
 /// Icônes du mode développeur : thème choisi, cache des images, travail en arrière-plan.
 pub struct IconStore {
     ctx: egui::Context,
@@ -992,12 +995,13 @@ pub struct IconStore {
     done_rx: Receiver<Done>,
     pub light: bool,
     size_cache: std::cell::Cell<(Option<std::time::Instant>, u64)>,
+    local_cache: RefCell<(Option<std::time::Instant>, Vec<LocalTheme>)>,
 }
 
 impl IconStore {
     pub fn new(ctx: egui::Context) -> IconStore {
         let (done_tx, done_rx) = channel();
-        IconStore { ctx, mode: String::new(), catalog_url: String::new(), theme: ThemeState::Off, catalog: CatalogState::Idle, want_from_catalog: None, gen: 0, textures: RefCell::default(), pending: RefCell::default(), jobs: None, done_tx, done_rx, light: false, size_cache: Default::default() }
+        IconStore { ctx, mode: String::new(), catalog_url: String::new(), theme: ThemeState::Off, catalog: CatalogState::Idle, want_from_catalog: None, gen: 0, textures: RefCell::default(), pending: RefCell::default(), jobs: None, done_tx, done_rx, light: false, size_cache: Default::default(), local_cache: Default::default() }
     }
 
     fn send(&mut self, job: Job) {
@@ -1145,6 +1149,15 @@ impl IconStore {
         let size = cache_root().map(|r| walk(&r)).unwrap_or(0);
         self.size_cache.set((Some(std::time::Instant::now()), size));
         size
+    }
+
+    /// Thèmes locaux, relus au plus toutes les 3 s (leur détection lit les manifestes).
+    pub fn local_themes(&self) -> Vec<(String, String)> {
+        let mut c = self.local_cache.borrow_mut();
+        if c.0.is_none_or(|t| t.elapsed().as_secs() >= 3) {
+            *c = (Some(std::time::Instant::now()), local_themes());
+        }
+        c.1.clone()
     }
 
     /// Texture du thème pour un nom (aperçu des réglages).
