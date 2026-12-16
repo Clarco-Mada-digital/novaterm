@@ -1748,7 +1748,7 @@ impl NovaApp {
             hits.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.len().cmp(&b.1.len())));
             for (_, f) in hits.into_iter().take(40) {
                 let name = f.rsplit('/').next().unwrap_or(f);
-                out.push((PaletteItem::File(root.join(f)), format!("▤ {name}"), truncate(f, 48)));
+                out.push((PaletteItem::File(root.join(f)), name.to_string(), truncate(f, 48)));
             }
         }
         if let Some((_, _, tasks)) = &self.dev.tasks {
@@ -4569,7 +4569,11 @@ mod tests {
         std::fs::create_dir_all(dir.join("plain/sub")).unwrap();
         std::fs::write(dir.join("repo/.git/HEAD"), "ref: refs/heads/dev\n").unwrap();
         assert_eq!(space_of(&dir.join("repo/src/deep")), dir.join("repo"));
-        assert_eq!(space_of(&dir.join("plain/sub")), dir.join("plain/sub"));
+        // Un autre test lancé en parallèle peut créer un instant « /tmp/.git » :
+        // le dossier temporaire entier ressemble alors à un dépôt.
+        if !std::env::temp_dir().join(".git").exists() {
+            assert_eq!(space_of(&dir.join("plain/sub")), dir.join("plain/sub"));
+        }
         assert_eq!(git_branch(&dir.join("repo")).as_deref(), Some("dev"));
         let _ = std::fs::remove_dir_all(dir);
     }

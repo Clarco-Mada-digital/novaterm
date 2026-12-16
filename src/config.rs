@@ -410,6 +410,11 @@ pub struct Config {
     pub share_allow_lan: bool,
     /// Partage de terminal : arrêt automatique proposé (minutes).
     pub share_minutes: u32,
+    /// Enregistrement (asciinema) : dossier (vide = Vidéos/NovaTerm), pauses
+    /// raccourcies à N secondes (0 = jamais), taille maximale (Mo).
+    pub record_dir: String,
+    pub record_idle_limit: f32,
+    pub record_max_mb: u32,
     /// Mode présentation : agrandissement de toute l'interface.
     pub presentation_zoom: f32,
     /// Mode présentation : prompt neutre dans les nouveaux terminaux.
@@ -432,6 +437,10 @@ pub struct Config {
     pub dev_show_hidden: bool,
     /// Icônes des fichiers : « builtin » (jeu intégré), « simple » (contours), ou l'id d'un thème.
     pub file_icons: String,
+    /// Icônes aussi dans la palette, l'historique git et la revue.
+    pub file_icons_everywhere: bool,
+    /// Journal local des erreurs et des plantages (rien n'est envoyé).
+    pub journal: bool,
     /// Catalogue des thèmes d'icônes téléchargeables (vide : celui de NovaTerm).
     pub icon_catalog_url: String,
     /// N'afficher dans la barre d'onglets que les onglets du Space actif.
@@ -709,6 +718,9 @@ impl Default for Config {
             dev_fanout_agents: Vec::new(),
             share_allow_lan: false,
             share_minutes: 30,
+            record_dir: String::new(),
+            record_idle_limit: 2.0,
+            record_max_mb: 100,
             presentation_zoom: 1.5,
             presentation_prompt: true,
             presentation_hide_paths: true,
@@ -720,6 +732,8 @@ impl Default for Config {
             dev_spaces: Vec::new(),
             dev_show_hidden: true,
             file_icons: "builtin".into(),
+            file_icons_everywhere: true,
+            journal: true,
             icon_catalog_url: String::new(),
             dev_filter_tabs: true,
             dev_agents_extra: String::new(),

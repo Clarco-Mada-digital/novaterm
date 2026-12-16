@@ -61,6 +61,10 @@ Chaque commande devient un bloc : barre verte / rouge, badge « ✔ 2,4 s » ou
 **🔔 Alertes de fin de tâche**
 Un long build se termine pendant que vous êtes ailleurs ? Notification du bureau.
 
+**⏺ Enregistrer une démo**
+« Enregistrer ce terminal » (palette) crée un fichier `.cast` : `asciinema play`
+le rejoue, `agg` en fait un GIF. Seul l'affichage est enregistré, jamais les touches.
+
 **🖼 Images dans le terminal**
 PNG, JPEG, GIF, WebP, **SVG**… `imgcat photo.png`, `imgcat https://…` pour une
 image en ligne, et les outils compatibles Kitty / iTerm2 (chafa, viu, ranger, yazi).
@@ -94,7 +98,12 @@ Mistral, Groq, OpenRouter…) : expliquer une erreur, résumer une sortie, trouv
 la bonne commande. Secrets masqués, rien n'est jamais exécuté à votre place.
 
 **🔄 Mises à jour automatiques**
-Nouvelle version signalée dans un bandeau ; l'AppImage se met à jour en un clic.
+Nouvelle version signalée dans un bandeau ; l'AppImage se met à jour en un clic
+(fichier signé et vérifié).
+
+**🐞 Rapport de bug en un clic**
+Après un plantage, NovaTerm propose de copier un rapport (version, système,
+dernières erreurs), à relire puis coller dans une issue. Rien n'est envoyé seul.
 
 **🌍 Français / English**
 Interface en français ou en anglais (automatique selon le système).
@@ -378,7 +387,13 @@ s'en protège par défaut :
 - le terminal rapide n'obéit qu'à un jeton secret lisible par vous seul ;
 - l'historique utilisé pour les suggestions reste sur votre machine ;
 - l'assistant IA est désactivé par défaut ; activé, il masque les secrets, montre ce
-  qui part et n'exécute jamais rien.
+  qui part et n'exécute jamais rien ;
+- un nom de fichier cliqué est toujours passé à l'éditeur comme simple texte : un nom
+  piégé (`$(…)`, guillemets) ne peut rien exécuter ;
+- le journal des erreurs reste local (désactivable) et le rapport de bug n'est
+  jamais envoyé sans vous ;
+- les dépendances sont vérifiées chaque semaine contre la base des failles connues
+  (RustSec), et les liens de la documentation aussi.
 
 Vous avez trouvé une faille ? Merci de la signaler en privé via
 [les avis de sécurité GitHub](https://github.com/Clarco-Mada-digital/novaterm/security/advisories/new).
@@ -540,9 +555,9 @@ Release est publiée sans toucher au tag (ou `gh workflow run release.yml -f tag
 - [x] Décodage des images hors du fil de l'interface (grandes images)
 - [ ] Notifications Windows avec icône NovaTerm (identifiant d'application enregistré)
 - [ ] Terminal par défaut de Windows 11 ([transfert ConPTY](docs/windows-terminal-par-defaut.md))
-- [ ] Mises à jour signées (la somme SHA-256 vient de la même source que le fichier)
+- [x] Mises à jour signées (minisign : la clé publique est embarquée dans NovaTerm)
 - [ ] Clés d'API dans le trousseau du système plutôt qu'en clair
-- [ ] Ligatures (demande un moteur de façonnage : egui pose les glyphes un par un)
+- [x] Ligatures des polices de programmation (`->`, `!=`, `=>`…)
 - [ ] Moteur de rendu spécialisé (NovaTerm dessine déjà par le GPU via egui)
 - [x] Vue de la sortie d'un bloc, avec mise en forme du JSON
 - [x] Recherche dans la vue d'une sortie
@@ -551,6 +566,9 @@ Release est publiée sans toucher au tag (ou `gh workflow run release.yml -f tag
 - [x] Coloration de quelques langages dans la vue (Python, JS, Rust, CSS, HTML…)
 - [x] Vue markdown (titres, emphase, listes, liens, blocs de code colorés)
 - [x] Réglages, snippets et thèmes exportables en un fichier (Paramètres → Avancé)
+- [x] Icônes de fichiers et thèmes d'icônes téléchargés à la demande
+- [x] Enregistrement du terminal (asciinema) et rapport de bug local
+- [ ] Passage à une version récente d'egui (accessibilité, performances)
 - [ ] Synchronisation automatique entre machines
 - [ ] Dépôt de thèmes et d'extensions partagés par la communauté
 - [ ] Applications signées (Windows, macOS) et mise à jour automatique

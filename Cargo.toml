@@ -21,13 +21,13 @@ ab_glyph = "0.2"
 base64 = "0.22"
 flate2 = "1"
 memchr = "2"
-resvg = "0.45"
+resvg = "0.51"
 serde_json = "1"
 sha2 = "0.10"
 getrandom = "0.3"
 minisign-verify = "0.3.0"
 # Mise en forme du texte pour les ligatures (déjà utilisée par resvg).
-rustybuzz = "0.20"
+harfrust = "0.16"
 # Aperçu Markdown dans l'éditeur du mode développeur (images locales seulement, rien du réseau).
 egui_commonmark = { version = "=0.20.0", default-features = false, features = ["pulldown_cmark", "load-images"] }
 egui_extras = { version = "=0.31.1", default-features = false, features = ["image", "file"] }

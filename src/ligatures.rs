@@ -63,6 +63,8 @@ struct GlyphTex {
 struct FaceData {
     bytes: Arc<Vec<u8>>,
     index: u32,
+    /// Police préparée pour la mise en forme (lue une fois).
+    shaper: harfrust::Font,
     /// Hauteur non mise à l'échelle (ab_glyph), pour convertir les unités en pixels.
     height_unscaled: f32,
 }
@@ -91,9 +93,9 @@ impl Ligatures {
             let f = FontRef::try_from_slice_and_index(&bytes, index).ok()?;
             let height_unscaled = f.height_unscaled();
             drop(f);
-            // rustybuzz doit aussi pouvoir lire la police.
-            rustybuzz::Face::from_slice(&bytes, index)?;
-            Some(FaceData { bytes, index, height_unscaled })
+            // harfrust doit aussi pouvoir lire la police.
+            let shaper = shaper_font(&bytes, index)?;
+            Some(FaceData { bytes, index, shaper, height_unscaled })
         });
         self.faces.insert(key.to_string(), face);
     }
@@ -108,7 +110,7 @@ impl Ligatures {
         if let Some(s) = self.shaped.get(&cache_key) {
             return s.clone();
         }
-        let out = shape_with(&face.bytes, face.index, line);
+        let out = shape_with(&face.shaper, line);
         if self.shaped.len() > 8192 {
             self.shaped.clear();
         }
@@ -144,11 +146,20 @@ impl Ligatures {
     }
 }
 
-fn shape_with(bytes: &[u8], index: u32, line: &str) -> Shaped {
-    let Some(face) = rustybuzz::Face::from_slice(bytes, index) else { return Shaped::default() };
-    let mut buf = rustybuzz::UnicodeBuffer::new();
-    buf.push_str(line);
-    let out = rustybuzz::shape(&face, &[], buf);
+/// Police pour harfrust, sans copier les octets (partagés avec ab_glyph).
+fn shaper_font(bytes: &Arc<Vec<u8>>, index: u32) -> Option<harfrust::Font> {
+    let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = bytes.clone();
+    harfrust::Font::new(shared, index)
+}
+
+fn shape_with(font: &harfrust::Font, line: &str) -> Shaped {
+    let face = harfrust::ShaperFont::new(font);
+    let mut out = harfrust::Buffer::new();
+    out.push_str(line);
+    out.guess_segment_properties();
+    if harfrust::shape(&face, &mut out, harfrust::ShapeOptions::new()).is_err() {
+        return Shaped::default();
+    }
     let infos = out.glyph_infos();
     let positions = out.glyph_positions();
     // Index en caractères de chaque octet de début de caractère.
@@ -171,7 +182,7 @@ fn shape_with(bytes: &[u8], index: u32, line: &str) -> Shaped {
         // ou un glyphe différent de celui du caractère seul.
         let substituted = end - start > 1
             || j - i > 1
-            || (start < n_chars && face.glyph_index(chars[start]).map(|g| g.0) != Some(infos[i].glyph_id as u16));
+            || (start < n_chars && face.nominal_glyph(chars[start] as u32).map(|g| g.to_u32()) != Some(infos[i].glyph_id));
         let mut local = 0.0f32;
         for k in i..j {
             if substituted && infos[k].glyph_id != 0 {
@@ -228,13 +239,13 @@ mod tests {
 
     #[test]
     fn jetbrains_mono_ligatures() {
-        let bytes = crate::fonts::BUILTIN_REGULAR;
-        let s = shape_with(bytes, 0, "a -> b != c");
+        let font = harfrust::Font::new(crate::fonts::BUILTIN_REGULAR, 0).unwrap();
+        let s = shape_with(&font, "a -> b != c");
         // « -> » et « != » sont remplacés ; « a », « b », « c » ne le sont pas.
         assert!(s.hidden.contains(&2) && s.hidden.contains(&3), "{s:?}");
         assert!(s.hidden.contains(&7) && s.hidden.contains(&8), "{s:?}");
         assert!(!s.hidden.contains(&0) && !s.hidden.contains(&5) && !s.hidden.contains(&10));
         assert!(!s.glyphs.is_empty());
-        assert_eq!(shape_with(bytes, 0, "plain text"), Shaped::default());
+        assert_eq!(shape_with(&font, "plain text"), Shaped::default());
     }
 }

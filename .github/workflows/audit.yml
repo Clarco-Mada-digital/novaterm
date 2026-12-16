@@ -1,0 +1,40 @@
+# Vérification hebdomadaire (et à la demande) : failles connues des dépendances et
+# liens morts de la documentation. Rien n'est publié ; un échec envoie seulement
+# l'alerte habituelle de GitHub au propriétaire du dépôt.
+name: Audit
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # chaque lundi
+  workflow_dispatch:
+  pull_request:
+    paths: ["Cargo.lock", ".cargo/audit.toml"]
+
+permissions:
+  contents: read
+
+jobs:
+  dependances:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Échoue sur une faille connue ; les bibliothèques « plus maintenues » sont
+      # seulement signalées. Exceptions justifiées : .cargo/audit.toml.
+      - name: Failles connues (RustSec)
+        run: cargo audit
+
+  liens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Liens morts (README, docs, thèmes d'icônes)
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --no-progress --max-retries 3 --timeout 30
+            --accept 200,206,429
+            README.md docs icon-themes/README.md
+          fail: true

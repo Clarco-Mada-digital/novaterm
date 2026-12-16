@@ -117,6 +117,8 @@ pub struct Pane {
     decoded: (Sender<DecodedImage>, Receiver<DecodedImage>),
     ctx: egui::Context,
     pub title: String,
+    /// Enregistrement en cours (format asciinema).
+    pub recorder: Option<crate::record::Recorder>,
     pub exited: bool,
     /// Code de sortie du shell (si connu).
     pub exit_code: Option<i32>,
@@ -326,6 +328,7 @@ impl Pane {
             kitty: KittyState::default(),
             vis_images: Vec::new(),
             last_output: Instant::now(),
+            recorder: None,
             last_app_notify: None,
             tips: HashMap::new(),
         })
@@ -352,7 +355,12 @@ impl Pane {
                     budget = budget.saturating_sub(bytes.len());
                     for chunk in self.filter.feed(&bytes) {
                         match chunk {
-                            Chunk::Data(d) => self.parser.advance(&mut self.term, &d),
+                            Chunk::Data(d) => {
+                                if let Some(r) = &mut self.recorder {
+                                    r.output(&d);
+                                }
+                                self.parser.advance(&mut self.term, &d)
+                            }
                             Chunk::Seq(kind, body) => self.handle_seq(kind, &body),
                         }
                     }
@@ -1014,6 +1022,9 @@ impl Pane {
             self.cols = cols;
             self.rows = rows;
             self.term.resize(Dims { columns: cols, screen_lines: rows });
+            if let Some(r) = &mut self.recorder {
+                r.resize(cols, rows);
+            }
             let _ = self.master.resize(PtySize {
                 rows: rows as u16,
                 cols: cols as u16,

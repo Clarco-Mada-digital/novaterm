@@ -228,6 +228,9 @@ pub struct SettingsOut {
     pub icons_catalog: bool,
     pub icons_clear: bool,
     pub icons_folder: bool,
+    pub bug_copy: bool,
+    pub bug_issue: bool,
+    pub bug_log: bool,
 }
 
 /// Réglage des icônes : aperçu, jeu intégré, thèmes du catalogue et thèmes locaux.
@@ -258,6 +261,7 @@ fn icons_card(ui: &mut egui::Ui, config: &mut Config, info: &SettingsInfo, out: 
     ui.add_space(6.0);
     ui.radio_value(&mut config.file_icons, "builtin".to_string(), t("Intégré — NovaTerm (recommandé, hors ligne)"));
     ui.radio_value(&mut config.file_icons, "simple".to_string(), t("Simple — contours monochromes"));
+    ui.checkbox(&mut config.file_icons_everywhere, t("Icônes aussi dans la palette, l'historique git et la revue"));
     ui.add_space(4.0);
     ui.label(RichText::new(t("Thèmes à télécharger")).strong());
     if info.icon_catalog.is_none() && !info.icon_catalog_loading {
@@ -1157,6 +1161,7 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
             config.dev_panel_opacity = d.dev_panel_opacity;
             config.dev_show_hidden = d.dev_show_hidden;
             config.file_icons = d.file_icons.clone();
+            config.file_icons_everywhere = d.file_icons_everywhere;
             config.dev_filter_tabs = d.dev_filter_tabs;
             config.dev_open_inline = d.dev_open_inline;
             config.dev_agents_hidden.clear();
@@ -2004,6 +2009,15 @@ fn page_snippets(ui: &mut egui::Ui, config: &mut Config, bindings: &Bindings, ou
 }
 
 fn page_advanced(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, out: &mut SettingsOut) {
+    card(ui, t("Rapport de bug"), |ui| {
+        hint(ui, t("Le rapport réunit la version, le système, quelques réglages utiles et les dernières erreurs, sans clé ni commande ; le dossier personnel y devient « ~ ». Rien n'est envoyé : vous le relisez et le collez vous-même."));
+        ui.checkbox(&mut config.journal, t("Tenir un journal local des erreurs et des plantages"));
+        ui.horizontal_wrapped(|ui| {
+            out.bug_copy = ui.button(t("Copier le rapport de bug")).clicked();
+            out.bug_issue = ui.button(t("Signaler un problème sur GitHub…")).clicked();
+            out.bug_log = ui.add_enabled(config.journal, egui::Button::new(t("Ouvrir le journal"))).clicked();
+        });
+    });
     card(ui, t("Dépannage"), |ui| {
         hint(
             ui,
@@ -2067,6 +2081,23 @@ fn page_advanced(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, ou
         ui.horizontal(|ui| {
             ui.label(t("Durée proposée"));
             ui.add(egui::DragValue::new(&mut config.share_minutes).range(1..=24 * 60).suffix(" min"));
+        });
+    });
+    card(ui, t("Enregistrement du terminal"), |ui| {
+        hint(ui, t("« Enregistrer ce terminal » (palette) crée un fichier .cast (asciinema) de ce qui s'affiche, jamais des touches tapées. Lecture : asciinema play ; GIF : agg."));
+        ui.horizontal(|ui| {
+            ui.label(t("Dossier"));
+            let def = crate::record::default_dir().map(|p| p.display().to_string()).unwrap_or_default();
+            ui.add(egui::TextEdit::singleline(&mut config.record_dir).hint_text(def).desired_width(280.0));
+        });
+        ui.horizontal(|ui| {
+            ui.label(t("Raccourcir les pauses à"));
+            ui.add(egui::DragValue::new(&mut config.record_idle_limit).range(0.0..=60.0).speed(0.1).suffix(" s"));
+            ui.label(RichText::new(t("(0 : garder les vraies pauses)")).small().weak());
+        });
+        ui.horizontal(|ui| {
+            ui.label(t("Taille maximale"));
+            ui.add(egui::DragValue::new(&mut config.record_max_mb).range(1..=4096).suffix(" Mo"));
         });
     });
     card(ui, t("Mises à jour"), |ui| {

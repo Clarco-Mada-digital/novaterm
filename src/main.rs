@@ -29,6 +29,8 @@ mod links;
 mod lsp;
 mod platform;
 mod file_icons;
+mod journal;
+mod record;
 mod project_file;
 mod share;
 mod quake;
@@ -300,6 +302,8 @@ fn main() -> eframe::Result<()> {
     let safe_reason = if has("--safe-mode") { Some("manual".to_string()) } else { crashed };
     let (mut config, config_warning) = config::Config::load_checked();
     i18n::set(config.language);
+    journal::set_enabled(config.journal);
+    journal::install_panic_hook();
     if safe_reason.is_some() && !config.font_family.is_empty() {
         config.font_family.clear();
         config.save();

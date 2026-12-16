@@ -64,7 +64,7 @@ pub fn toggle_or_launch() {
     }
     if let Some(exe) = crate::appimage::stable_exe() {
         if let Err(e) = crate::platform::hidden_command(&exe.display().to_string()).arg("--quake").spawn() {
-            eprintln!("NovaTerm: lancement du terminal rapide impossible: {e}");
+            crate::journal::warn(format!("lancement du terminal rapide impossible: {e}"));
         }
     }
 }

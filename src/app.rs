@@ -377,6 +377,8 @@ pub struct NovaApp {
     quake_shown_at: f64,
     /// Message important affiché en bandeau (mode sans échec, config invalide).
     banner: Option<String>,
+    /// Rapport du plantage précédent (proposé au démarrage).
+    crash_report: Option<String>,
     frames: u64,
     /// Désarmer le garde-fou après N frames réussies.
     guard_frames: Option<u64>,
@@ -710,6 +712,7 @@ impl NovaApp {
             quake_lost_at: None,
             quake_shown_at: 0.0,
             banner,
+            crash_report: if config.journal { crate::journal::take_crash() } else { None },
             frames: 0,
             guard_frames: Some(20),
             last_autosave: 0.0,
@@ -1358,7 +1361,7 @@ impl NovaApp {
                 Some(id)
             }
             Err(e) => {
-                eprintln!("NovaTerm: impossible de lancer le shell: {e}");
+                crate::journal::warn(format!("impossible de lancer le shell: {e}"));
                 self.toast(crate::i18n::tf("Échec du lancement du shell : {}", &[&e]));
                 None
             }
@@ -1934,7 +1937,7 @@ impl NovaApp {
             cmd.current_dir(cwd);
         }
         if let Err(e) = cmd.spawn() {
-            eprintln!("NovaTerm: nouvelle fenêtre impossible: {e}");
+            crate::journal::warn(format!("nouvelle fenêtre impossible: {e}"));
         }
     }
 
@@ -2019,6 +2022,9 @@ impl NovaApp {
             Fullscreen => self.toggle_fullscreen(),
             Presentation => self.toggle_presentation(),
             ShareTerminal => self.open_share(),
+            BugReport => self.copy_bug_report(),
+            ReportIssue => self.open_issue(),
+            ToggleRecording => self.toggle_recording(),
             ToggleMaximize => {
                 let max = self.ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
@@ -3599,7 +3605,7 @@ impl NovaApp {
                 self.bg_texture = Some(self.ctx.load_texture("bg_image", color_image, TextureOptions::LINEAR));
             }
             Err(e) => {
-                eprintln!("NovaTerm: image de fond illisible ({path}): {e}");
+                crate::journal::warn(format!("image de fond illisible ({path}): {e}"));
                 self.toast(crate::i18n::tf("Image de fond illisible : {}", &[&e]));
             }
         }
@@ -3903,6 +3909,10 @@ impl NovaApp {
         }
         if let Some(b) = self.share_badge() {
             info.push_str(&b);
+        }
+        if let Some(b) = self.record_badge() {
+            info.push_str(&b);
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         if let Some(p) = self.focused_id().and_then(|id| self.panes.get(&id)) {
             if let Some(id) = p.running {
@@ -4628,8 +4638,17 @@ impl NovaApp {
                                     ui.painter().rect_filled(rect, CornerRadius::same(6), fg.gamma_multiply(0.07));
                                 }
                                 let p = ui.painter();
+                                // Fichiers : leur icône, comme dans la colonne Fichiers.
+                                let mut text_x = 8.0;
+                                if let (PaletteItem::File(path), true) = (item, self.config.file_icons_everywhere) {
+                                    let icon = Rect::from_center_size(rect.left_center() + Vec2::new(16.0, 0.0), Vec2::splat(16.0));
+                                    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+                                    let parent = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy());
+                                    self.icons.paint(p, icon, &name, parent.as_deref(), false, false, accent, fg, rgb(self.theme.background));
+                                    text_x = 30.0;
+                                }
                                 p.text(
-                                    rect.left_center() + Vec2::new(8.0, 0.0),
+                                    rect.left_center() + Vec2::new(text_x, 0.0),
                                     egui::Align2::LEFT_CENTER,
                                     label,
                                     egui::FontId::proportional(14.0),
@@ -4812,7 +4831,7 @@ impl NovaApp {
                 }
                 match buf.save(&path) {
                     Ok(()) => println!("capture : {}", path.display()),
-                    Err(e) => eprintln!("NovaTerm: capture impossible: {e}"),
+                    Err(e) => crate::journal::warn(format!("capture impossible: {e}")),
                 }
             }
         }
@@ -4876,6 +4895,98 @@ impl NovaApp {
     }
 
     /// Bandeau d'information important (mode sans échec, configuration invalide).
+    /// Contexte utile au rapport de bug (aucun secret : ni clés, ni commandes, ni chemins).
+    fn bug_context(&self) -> Vec<(String, String)> {
+        let shell = if self.config.shell.trim().is_empty() { platform::default_shell() } else { self.config.shell.clone() };
+        let shell = shell.split_whitespace().next().unwrap_or("").rsplit(['/', '\\']).next().unwrap_or("").to_string();
+        let ppp = self.ctx.pixels_per_point();
+        vec![
+            ("Shell".into(), shell),
+            ("Langue".into(), format!("{:?}", self.config.language)),
+            ("Thème".into(), self.config.theme_name.clone()),
+            ("Police".into(), if self.config.font_family.is_empty() { "intégrée".into() } else { self.config.font_family.clone() }),
+            ("Échelle".into(), format!("{ppp:.2}")),
+            ("Onglets".into(), self.tabs.len().to_string()),
+            ("Mode développeur".into(), if self.config.dev_mode { "oui".into() } else { "non".into() }),
+            ("Icônes".into(), self.config.file_icons.clone()),
+        ]
+    }
+
+    /// Démarre ou arrête l'enregistrement du terminal actif.
+    fn toggle_recording(&mut self) {
+        let Some(id) = self.focused_id() else { return };
+        let title = self.active_pane_title();
+        let (dir, idle, max) = (self.config.record_dir.trim().to_string(), self.config.record_idle_limit, self.config.record_max_mb);
+        let Some(pane) = self.panes.get_mut(&id) else { return };
+        if let Some(r) = pane.recorder.take() {
+            let full = r.full;
+            let path = r.finish();
+            let shown = crate::journal::mask(&path.display().to_string());
+            self.toast(if full { crate::i18n::tf("Enregistrement arrêté (taille maximale) : {}", &[&shown]) } else { crate::i18n::tf("Enregistrement sauvegardé : {}", &[&shown]) });
+            return;
+        }
+        let dir = if dir.is_empty() { crate::record::default_dir() } else { match dir.strip_prefix("~/") {
+            Some(rest) => dirs::home_dir().map(|h| h.join(rest)),
+            None => Some(PathBuf::from(&dir)),
+        } };
+        let Some(dir) = dir else { return };
+        match crate::record::Recorder::start(&dir, pane.cols, pane.rows, &title, idle, max) {
+            Ok(r) => {
+                pane.recorder = Some(r);
+                self.toast(t("Enregistrement démarré (seul l'affichage est enregistré, pas les touches)"));
+            }
+            Err(e) => self.toast(crate::i18n::tf("Enregistrement impossible : {}", &[&e])),
+        }
+    }
+
+    /// Témoin de la barre d'état : « ● REC 0:42 » pour le terminal actif.
+    fn record_badge(&self) -> Option<String> {
+        let p = self.focused_id().and_then(|id| self.panes.get(&id))?;
+        let r = p.recorder.as_ref()?;
+        let s = r.started.elapsed().as_secs();
+        Some(if r.full { format!("  ·  ● REC {} ({})", fmt_duration(r.started.elapsed()), t("plein")) } else { format!("  ·  ● REC {}:{:02}", s / 60, s % 60) })
+    }
+
+    fn copy_bug_report(&mut self) {
+        let r = crate::journal::report(&self.bug_context(), self.crash_report.as_deref());
+        self.ctx.copy_text(r);
+        self.toast(t("Rapport copié : collez-le dans une issue GitHub (relisez-le avant)"));
+    }
+
+    fn open_issue(&mut self) {
+        let r = crate::journal::report(&self.bug_context(), self.crash_report.as_deref());
+        platform::open(&crate::journal::issue_url(&r));
+        self.toast(t("Page GitHub ouverte : relisez le rapport avant de l'envoyer"));
+    }
+
+    /// Après un plantage : proposition de copier le rapport (jamais envoyé seul).
+    fn render_crash_offer(&mut self, ctx: &egui::Context) {
+        if self.crash_report.is_none() || self.quake {
+            return;
+        }
+        let warn = rgb(self.theme.ansi[1]);
+        let (mut copy, mut issue, mut close) = (false, false, false);
+        egui::TopBottomPanel::top("crash_offer")
+            .frame(egui::Frame::NONE.fill(warn.gamma_multiply(0.18)).inner_margin(egui::Margin::symmetric(10, 5)))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(t("NovaTerm s'est fermé de façon inattendue la dernière fois.")).color(rgb(self.theme.foreground)));
+                    copy = ui.small_button(t("Copier le rapport")).clicked();
+                    issue = ui.small_button(t("Signaler sur GitHub…")).on_hover_text(t("Ouvre une issue préremplie : rien n'est envoyé sans vous")).clicked();
+                    close = ui.small_button(t("Ignorer")).clicked();
+                });
+            });
+        if copy {
+            self.copy_bug_report();
+        }
+        if issue {
+            self.open_issue();
+        }
+        if copy || issue || close {
+            self.crash_report = None;
+        }
+    }
+
     fn render_banner(&mut self, ctx: &egui::Context) {
         let Some(msg) = self.banner.clone() else { return };
         let font_related = msg.contains("olice");
@@ -5430,10 +5541,12 @@ impl eframe::App for NovaApp {
             self.render_title_bar(ctx);
         }
         self.render_banner(ctx);
+        self.render_crash_offer(ctx);
         self.render_appimage_offer(ctx);
         self.render_update_banner(ctx);
         self.dev_scan(time);
         self.agent_ctl_poll();
+        crate::journal::set_enabled(self.config.journal);
         if self.config.dev_mode {
             let bg = self.theme.background;
             let light = 0.299 * bg[0] as f32 + 0.587 * bg[1] as f32 + 0.114 * bg[2] as f32 > 140.0;
@@ -5520,6 +5633,20 @@ impl eframe::App for NovaApp {
         }
         if let Some(i) = out.open_profile {
             self.open_profile(i);
+        }
+        if out.bug_copy {
+            self.copy_bug_report();
+        }
+        if out.bug_issue {
+            self.open_issue();
+        }
+        if out.bug_log {
+            if let Some(p) = crate::journal::log_path() {
+                if !p.exists() {
+                    crate::journal::warn("journal ouvert depuis les réglages");
+                }
+                platform::open(&p.display().to_string());
+            }
         }
         if out.icons_catalog {
             self.icons.refresh_catalog();

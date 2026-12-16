@@ -839,16 +839,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
 pub fn rasterize(bytes: &[u8], px: u32) -> Result<egui::ColorImage, String> {
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_lowercase();
     if head.contains("<svg") || head.contains("<?xml") {
-        static OPTS: std::sync::OnceLock<resvg::usvg::Options<'static>> = std::sync::OnceLock::new();
-        // Aucune image extérieure (fichiers du disque) : seulement les « data: ».
-        let opts = OPTS.get_or_init(|| resvg::usvg::Options {
-            image_href_resolver: resvg::usvg::ImageHrefResolver {
-                resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(),
-                resolve_string: Box::new(|_, _| None),
-            },
-            ..Default::default()
-        });
-        let tree = resvg::usvg::Tree::from_data(bytes, opts).map_err(|e| e.to_string())?;
+        // Aucun fichier du disque (seulement les images « data: ») : voir images::svg_parse.
+        let tree = crate::images::svg_parse(bytes).map_err(|e| e.to_string())?;
         let size = tree.size();
         let scale = px as f32 / size.width().max(size.height()).max(1.0);
         let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px).ok_or("taille invalide")?;
@@ -1181,6 +1173,14 @@ impl IconStore {
             }
         }
         None
+    }
+
+    /// Icône d'un fichier (chemin relatif « a/b.rs ») dans une ligne de widgets.
+    pub fn ui_icon(&self, ui: &mut egui::Ui, path: &str, accent: Color32, fg: Color32, bg: Color32) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+        let mut parts = path.rsplit('/');
+        let name = parts.next().unwrap_or(path);
+        self.paint(ui.painter(), rect, name, parts.next(), false, false, accent, fg, bg);
     }
 
     /// Dessine l'icône d'un fichier ou d'un dossier dans `rect`.

@@ -91,13 +91,13 @@ pub fn save(session: &Session) {
                 let _ = std::fs::rename(tmp, p);
             }
         }
-        Err(e) => eprintln!("NovaTerm: session non sauvegardée: {e}"),
+        Err(e) => crate::journal::warn(format!("session non sauvegardée: {e}")),
     }
 }
 
 pub fn load() -> Option<Session> {
     let text = std::fs::read_to_string(path()?).ok()?;
-    toml::from_str(&text).map_err(|e| eprintln!("NovaTerm: session illisible: {e}")).ok()
+    toml::from_str(&text).map_err(|e| crate::journal::warn(format!("session illisible: {e}"))).ok()
 }
 
 #[cfg(test)]

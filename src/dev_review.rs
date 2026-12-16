@@ -323,6 +323,9 @@ impl NovaApp {
                                         _ => yellow,
                                     };
                                     ui.label(egui::RichText::new(code.to_string()).monospace().small().color(c));
+                                    if self.config.file_icons_everywhere {
+                                        self.icons.ui_icon(ui, path, rgb(self.theme.cursor), rgb(self.theme.foreground), rgb(self.theme.background));
+                                    }
                                     let sel = r.file.as_ref().is_some_and(|x| x.0 == *path);
                                     let name = path.rsplit('/').next().unwrap_or(path);
                                     if ui.add(egui::SelectableLabel::new(sel, egui::RichText::new(name).small())).on_hover_text(path).clicked() {

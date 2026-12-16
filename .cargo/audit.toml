@@ -1,0 +1,10 @@
+# Avis de sécurité volontairement ignorés par `cargo audit` (vérification hebdomadaire,
+# .github/workflows/audit.yml). Chaque exception est justifiée ; à revoir à chaque
+# mise à jour d'egui.
+[advisories]
+ignore = [
+  # quick-xml 0.30 : seulement via l'accessibilité d'egui (AT-SPI), qui ne lit que du
+  # XML du bus système local. Corrigé en passant à une version d'egui plus récente.
+  "RUSTSEC-2026-0194",
+  "RUSTSEC-2026-0195",
+]

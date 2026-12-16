@@ -69,6 +69,9 @@ pub enum Action {
     Fullscreen,
     Presentation,
     ShareTerminal,
+    BugReport,
+    ReportIssue,
+    ToggleRecording,
     ToggleMaximize,
     ToggleAlwaysOnTop,
     ToggleTabBar,
@@ -171,6 +174,9 @@ pub const ALL_ACTIONS: &[Action] = &[
     Action::Fullscreen,
     Action::Presentation,
     Action::ShareTerminal,
+    Action::BugReport,
+    Action::ReportIssue,
+    Action::ToggleRecording,
     Action::ToggleMaximize,
     Action::ToggleAlwaysOnTop,
     Action::ToggleTabBar,
@@ -272,6 +278,9 @@ impl Action {
             Fullscreen => "fullscreen",
             Presentation => "presentation",
             ShareTerminal => "share_terminal",
+            BugReport => "bug_report",
+            ReportIssue => "report_issue",
+            ToggleRecording => "toggle_recording",
             ToggleMaximize => "toggle_maximize",
             ToggleAlwaysOnTop => "toggle_always_on_top",
             ToggleTabBar => "toggle_tab_bar",
@@ -377,6 +386,9 @@ impl Action {
             Fullscreen => t("Plein écran"),
             Presentation => t("Mode présentation"),
             ShareTerminal => t("Partager ce terminal (lecture seule)"),
+            BugReport => t("Copier le rapport de bug"),
+            ReportIssue => t("Signaler un problème sur GitHub…"),
+            ToggleRecording => t("Enregistrer ce terminal (démarrer / arrêter)"),
             ToggleMaximize => t("Agrandir / restaurer la fenêtre"),
             ToggleAlwaysOnTop => t("Toujours au premier plan"),
             ToggleTabBar => t("Afficher / masquer la barre d'onglets"),
@@ -652,6 +664,9 @@ pub fn default_bindings(action: Action) -> Vec<KeyCombo> {
         Fullscreen => &["F11"],
         Presentation => &["Ctrl+Alt+Shift+P"],
         ShareTerminal => &[],
+        BugReport => &[],
+        ReportIssue => &[],
+        ToggleRecording => &[],
         ToggleMaximize => &["Ctrl+Shift+M"],
         ToggleAlwaysOnTop => &[],
         ToggleTabBar => &[],
@@ -706,7 +721,7 @@ impl Bindings {
     pub fn build(overrides: &BTreeMap<String, Vec<String>>) -> Self {
         for id in overrides.keys() {
             if Action::from_id(id).is_none() {
-                eprintln!("NovaTerm: action inconnue dans [keybindings] : {id}");
+                crate::journal::warn(format!("action inconnue dans [keybindings] : {id}"));
             }
         }
         let mut map = BTreeMap::new();

@@ -1310,3 +1310,27 @@ Il contient du texte venu du presse-papiers ou de la sélection :\n\n{}	It conta
 Exécuter	Run
 Elle changerait le programme lancé dans chaque onglet :\n\n{}\n\nN'importez une configuration que si vous savez d'où elle vient.	It would change the program launched in every tab:\n\n{}\n\nOnly import a configuration if you know where it comes from.
 Importer	Import
+(0 : garder les vraies pauses)	(0: keep the real pauses)
+Copier le rapport	Copy the report
+Copier le rapport de bug	Copy bug report
+Dossier	Folder
+Enregistrement arrêté (taille maximale) : {}	Recording stopped (maximum size): {}
+Enregistrement du terminal	Terminal recording
+Enregistrement démarré (seul l'affichage est enregistré, pas les touches)	Recording started (only the display is recorded, not keystrokes)
+Enregistrement sauvegardé : {}	Recording saved: {}
+Enregistrer ce terminal (démarrer / arrêter)	Record this terminal (start / stop)
+Icônes aussi dans la palette, l'historique git et la revue	Icons also in the palette, git history and review
+Le rapport réunit la version, le système, quelques réglages utiles et les dernières erreurs, sans clé ni commande ; le dossier personnel y devient « ~ ». Rien n'est envoyé : vous le relisez et le collez vous-même.	The report gathers the version, system, a few useful settings and recent errors, without keys or commands; your home folder becomes “~”. Nothing is sent: you review it and paste it yourself.
+NovaTerm s'est fermé de façon inattendue la dernière fois.	NovaTerm closed unexpectedly last time.
+Ouvre une issue préremplie : rien n'est envoyé sans vous	Opens a prefilled issue: nothing is sent without you
+Ouvrir le journal	Open the log
+Page GitHub ouverte : relisez le rapport avant de l'envoyer	GitHub page opened: review the report before sending it
+Raccourcir les pauses à	Shorten pauses to
+Rapport copié : collez-le dans une issue GitHub (relisez-le avant)	Report copied: paste it into a GitHub issue (review it first)
+Rapport de bug	Bug report
+Signaler sur GitHub…	Report on GitHub…
+Signaler un problème sur GitHub…	Report a problem on GitHub…
+Taille maximale	Maximum size
+Tenir un journal local des erreurs et des plantages	Keep a local log of errors and crashes
+plein	full
+« Enregistrer ce terminal » (palette) crée un fichier .cast (asciinema) de ce qui s'affiche, jamais des touches tapées. Lecture : asciinema play ; GIF : agg.	“Record this terminal” (palette) creates a .cast file (asciinema) of what is displayed, never of keystrokes. Play: asciinema play; GIF: agg.

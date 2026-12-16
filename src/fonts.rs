@@ -200,7 +200,7 @@ pub fn discover() -> BTreeMap<String, FontEntry> {
 fn load(face: &FontFace) -> Option<FontData> {
     let bytes = std::fs::read(&face.path).ok()?;
     if let Err(e) = validate(&bytes, face.index) {
-        eprintln!("NovaTerm: police ignorée {} : {e}", face.path);
+        crate::journal::warn(format!("police ignorée {} : {e}", face.path));
         return None;
     }
     let mut data = FontData::from_owned(bytes);

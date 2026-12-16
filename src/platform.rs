@@ -177,7 +177,7 @@ pub fn open(target: &str) {
         Command::new("xdg-open").arg(target).spawn()
     };
     if let Err(e) = result {
-        eprintln!("NovaTerm: impossible d'ouvrir {target}: {e}");
+        crate::journal::warn(format!("impossible d'ouvrir {target}: {e}"));
     }
 }
 
@@ -271,7 +271,7 @@ fn notify_blocking(title: &str, body: &str) {
         Ok(())
     };
     if let Err(e) = result {
-        eprintln!("NovaTerm: notification impossible: {e}");
+        crate::journal::warn(format!("notification impossible: {e}"));
     }
 }
 
