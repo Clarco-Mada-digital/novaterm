@@ -601,6 +601,8 @@ pub struct Config {
     pub quake_height: f32,
     pub quake_width: f32,
     pub quake_hide_on_unfocus: bool,
+    /// Session propre au terminal rapide (onglets, dossiers, agents à reprendre).
+    pub quake_restore_session: RestoreMode,
     pub quake_hotkey: String,
 
     // --- Performances ---
@@ -820,6 +822,7 @@ impl Default for Config {
             quake_height: 0.45,
             quake_width: 1.0,
             quake_hide_on_unfocus: false,
+            quake_restore_session: RestoreMode::Layout,
             quake_hotkey: "F12".to_string(),
             cursor_blink_timeout: 15,
             appimage_prompt: true,

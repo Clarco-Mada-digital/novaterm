@@ -1385,3 +1385,5 @@ tous les changements ({})	all changes ({})
 ✓ Commit	✓ Commit
 ✓ Modifier le commit	✓ Amend commit
 ＋ Créer la branche « {} »	＋ Create branch “{}”
+Restaurer ses onglets au lancement	Restore its tabs on launch
+Session séparée de la fenêtre principale ; les agents qui tournaient sont proposés à la reprise.	Separate from the main window’s session; agents that were running are offered for resuming.

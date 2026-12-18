@@ -74,12 +74,14 @@ pub struct Profile {
     pub tabs: Vec<TabState>,
 }
 
-pub fn path() -> Option<PathBuf> {
-    dirs::data_dir().map(|d| d.join("novaterm").join("session.toml"))
+/// Le terminal rapide a sa propre session : les deux fenêtres ne s'écrasent pas.
+pub fn path(quake: bool) -> Option<PathBuf> {
+    let name = if quake { "session-quake.toml" } else { "session.toml" };
+    dirs::data_dir().map(|d| d.join("novaterm").join(name))
 }
 
-pub fn save(session: &Session) {
-    let Some(p) = path() else { return };
+pub fn save(session: &Session, quake: bool) {
+    let Some(p) = path(quake) else { return };
     if let Some(parent) = p.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -95,8 +97,8 @@ pub fn save(session: &Session) {
     }
 }
 
-pub fn load() -> Option<Session> {
-    let text = std::fs::read_to_string(path()?).ok()?;
+pub fn load(quake: bool) -> Option<Session> {
+    let text = std::fs::read_to_string(path(quake)?).ok()?;
     toml::from_str(&text).map_err(|e| crate::journal::warn(format!("session illisible: {e}"))).ok()
 }
 

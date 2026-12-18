@@ -771,14 +771,14 @@ impl NovaApp {
                 }
             }
         }
-        if !app.quake && !opened {
-            if let Some(name) = profile {
+        if !opened {
+            if let (false, Some(name)) = (app.quake, profile) {
                 opened = app.open_profile_by_name(&name);
             }
-            if !opened && app.config.restore_session != RestoreMode::Off {
-                if let Some(sess) = session::load() {
-                    let content = app.config.restore_session == RestoreMode::LayoutAndContent;
-                    app.restore_session(&sess, content);
+            let mode = app.restore_mode();
+            if !opened && mode != RestoreMode::Off {
+                if let Some(sess) = session::load(app.quake) {
+                    app.restore_session(&sess, mode == RestoreMode::LayoutAndContent);
                 }
             }
         }
@@ -891,12 +891,21 @@ impl NovaApp {
         }
     }
 
+    /// Restauration de session de cette fenêtre (le terminal rapide a son propre réglage).
+    fn restore_mode(&self) -> RestoreMode {
+        if self.quake {
+            self.config.quake_restore_session
+        } else {
+            self.config.restore_session
+        }
+    }
+
     fn save_session(&self) {
-        if self.quake || self.config.restore_session == RestoreMode::Off {
+        let mode = self.restore_mode();
+        if mode == RestoreMode::Off {
             return;
         }
-        let content = self.config.restore_session == RestoreMode::LayoutAndContent;
-        session::save(&Session { active: self.active, tabs: self.capture_tabs(content) });
+        session::save(&Session { active: self.active, tabs: self.capture_tabs(mode == RestoreMode::LayoutAndContent) }, self.quake);
     }
 
     fn open_profile(&mut self, index: usize) {

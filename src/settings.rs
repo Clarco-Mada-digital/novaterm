@@ -1847,6 +1847,15 @@ fn page_quake(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, out: 
         ui.add(egui::Slider::new(&mut config.quake_height, 0.2..=1.0).text(t("Hauteur (part de l'écran)")));
         ui.add(egui::Slider::new(&mut config.quake_width, 0.3..=1.0).text(t("Largeur (part de l'écran)")));
         ui.checkbox(&mut config.quake_hide_on_unfocus, t("Se cacher quand on clique ailleurs"));
+        ui.horizontal(|ui| {
+            ui.label(t("Restaurer ses onglets au lancement"));
+            egui::ComboBox::from_id_salt("quake_restore").selected_text(config.quake_restore_session.label()).show_ui(ui, |ui| {
+                for m in [RestoreMode::Off, RestoreMode::Layout, RestoreMode::LayoutAndContent] {
+                    ui.selectable_value(&mut config.quake_restore_session, m, m.label());
+                }
+            });
+        });
+        hint(ui, t("Session séparée de la fenêtre principale ; les agents qui tournaient sont proposés à la reprise."));
     });
     // Touche capturée au clavier : appliquée immédiatement au bureau.
     if let Some(c) = st.quake_captured.take() {
