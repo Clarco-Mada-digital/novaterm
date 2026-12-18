@@ -102,8 +102,8 @@ impl NovaApp {
                     let rect = Rect::from_min_size(origin + Vec2::new(c as f32 * (tile.x + gap), r as f32 * (tile.y + gap)), tile);
                     let resp = ui.interact(rect, Id::new(("wall_tile", *id)), Sense::click());
                     let Some(p) = self.panes.get(id) else { continue };
-                    let busy = p.last_output.elapsed().as_secs_f32() < 1.5;
-                    let question = self.dev.agent_wait.get(id).and_then(|(_, q)| q.clone()).filter(|_| !busy);
+                    let busy = self.dev_pane_busy(*id);
+                    let question = self.dev_pane_question(*id);
                     let border = if question.is_some() { ask } else if busy { accent } else { fg.gamma_multiply(0.15) };
                     let painter = ui.painter_at(rect);
                     painter.rect(rect, 8.0, bg, Stroke::new(if resp.hovered() { 2.0 } else { 1.2_f32 }, border), egui::StrokeKind::Inside);

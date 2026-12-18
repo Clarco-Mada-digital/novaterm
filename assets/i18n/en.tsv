@@ -746,10 +746,7 @@ Cliquez sur un fichier pour voir ses modifications.	Click a file to see its chan
 Colonne de droite : fichiers et changements (Ctrl+Alt+G)	Right sidebar: files and changes (Ctrl+Alt+G)
 Colonne de gauche : Spaces et agents (Ctrl+Alt+B)	Left sidebar: Spaces and agents (Ctrl+Alt+B)
 Colonne de gauche : vos projets (Spaces) et les agents d'IA lancés. Colonne de droite : les fichiers du projet et ses changements git, avec commit. Raccourci par défaut : Ctrl+Maj+L.	Left sidebar: your projects (Spaces) and running AI agents. Right sidebar: the project's files and its git changes, with commit. Default shortcut: Ctrl+Shift+L.
-Commit	Commit
 Commit créé : {}	Committed: {}
-Commit de tous les changements ({})	Commit all changes ({})
-Commit des {} fichier(s) indexé(s)	Commit the {} staged file(s)
 Commit impossible : {}	Commit failed: {}
 Commit…	Committing…
 Copier le chemin	Copy path
@@ -760,7 +757,6 @@ Développeur	Developer
 Fichier binaire	Binary file
 Fichiers	Files
 Garder dans la liste	Keep in the list
-Indexé (git add)	Staged (git add)
 Insérer le chemin dans le terminal	Insert path into the terminal
 Lance « {} » dans un nouvel onglet · clic droit : masquer	Runs “{}” in a new tab · right-click: hide
 Lancer un agent	Start an agent
@@ -776,7 +772,6 @@ Mode développeur : afficher / masquer la colonne de gauche	Developer mode: show
 Mode normal	Normal mode
 Montrer les fichiers cachés (.env, .github…)	Show hidden files (.env, .github…)
 N'afficher que les onglets du Space actif	Only show the active Space's tabs
-Non indexé	Not staged
 Normale	Normal
 Nouveau terminal ici	New terminal here
 Nouveau terminal ou agent d'IA	New terminal or AI agent
@@ -791,7 +786,6 @@ Spaces ajoutés	Added Spaces
 {} lancé	{} started
 Écrivez d'abord un message de commit	Write a commit message first
 ✔ Rien à commiter, l'arbre de travail est propre	✔ Nothing to commit, working tree clean
-Message de commit (Ctrl+Entrée pour valider)	Commit message (Ctrl+Enter to commit)
 Afficher / masquer la colonne de gauche ({})	Show / hide the left sidebar ({})
 Changements git — cliquer à nouveau pour masquer ({})	Git changes — click again to hide ({})
 Fichiers du projet — cliquer à nouveau pour masquer ({})	Project files — click again to hide ({})
@@ -860,8 +854,6 @@ développeur dev colonne sidebar space projet fichier arborescence git commit ch
 Glisser pour redimensionner	Drag to resize
 Fichier trop gros pour être affiché	File too large to display
 Nom de fichier avec des caractères de contrôle : non inséré	File name contains control characters: not inserted
- — non inclus par sécurité : {}	 — not included for safety: {}
-⚠ Non inclus (fichiers sensibles) : {}	⚠ Not included (sensitive files): {}
 Accès à tous mes terminaux	Access to all my terminals
 Agent	Agent
 Agent : {}	Agent: {}
@@ -960,7 +952,6 @@ Expliquer une erreur	Explain an error
 Fusion	Merge
 Fusionner dans {} (terminal)	Merge into {} (terminal)
 Image	Image
-Indexer ce fichier (git add) et passer au suivant	Stage this file (git add) and go to the next one
 Journal des actions des agents ({})	Agent action log ({})
 Lancer un agent dans une copie isolée	Launch an agent in an isolated copy
 Lancer une tâche du projet (test, build, dev…)	Run a project task (test, build, dev…)
@@ -970,14 +961,12 @@ Modifications annulées : {}	Changes discarded: {}
 Notification du bureau si NovaTerm est en arrière-plan, pastille sur l'onglet sinon.	Desktop notification when NovaTerm is in the background, a dot on the tab otherwise.
 Nouvelle branche et nouveau dossier (git worktree) : l'agent ne touche pas à votre copie de travail	New branch and new folder (git worktree): the agent does not touch your working copy
 Nouvelle branche et nouveau dossier (git worktree) : plusieurs agents en parallèle sans conflit.	New branch and new folder (git worktree): several agents in parallel without conflicts.
-Ou attend votre réponse — {}	Or waiting for your answer — {}
 Ouvre un terminal dans le projet principal avec « git merge » : vous voyez tout, conflits compris	Opens a terminal in the main project with “git merge”: you see everything, conflicts included
 Paramètres → Mode développeur	Settings → Developer mode
 Prévenir quand un agent a fini ou attend ma réponse	Notify me when an agent has finished or is waiting for my answer
 Recherche approfondie	Deep research
 Refusé par git s'il reste du travail non commité ; la branche est gardée si elle n'est pas fusionnée	Refused by git if uncommitted work remains; the branch is kept if it is not merged
 Renommage ou conflit : à régler dans le terminal (git)	Rename or conflict: resolve it in the terminal (git)
-Retirer de l'index	Unstage
 Revenir à la dernière version commitée (demande confirmation)	Go back to the last committed version (asks for confirmation)
 Rédiger le message avec l'assistant IA ({})	Write the message with the AI assistant ({})
 Supprimer cette copie	Remove this copy
@@ -1005,8 +994,6 @@ refusé	refused
 ⎇  Dans une copie isolée	⎇  In an isolated copy
 ⚠ Lignes ignorées : nom en lettres, chiffres, « - » ou « _ » ; commande sans caractère spécial ($, ;, |, &, guillemets…).	⚠ Lines ignored: name made of letters, digits, “-” or “_”; command without special characters ($, ;, |, &, quotes…).
 ⚠ Nécessite l'intégration shell (ci-dessous).	⚠ Requires shell integration (below).
-✓ Garder	✓ Keep
-✓ Garder (indexer)	✓ Keep (stage)
 ✦ Demander à Gemini : {}	✦ Ask Gemini: {}
 ✦ Gemini : décrire l'image	✦ Gemini: describe the image
 ✦ Gemini : expliquer ce fichier	✦ Gemini: explain this file
@@ -1051,7 +1038,7 @@ Pousser	Push
 Git	Git
 Demander confirmation avant de pousser (git push)	Ask for confirmation before pushing (git push)
 Colonne Changements : « ↑ Pousser » envoie vos commits, « ↓ Tirer » récupère ceux du dépôt distant sans jamais créer de fusion. Jamais de push forcé. Si un mot de passe est demandé, clic droit sur le bouton pour le faire dans un terminal.	Changes column: "↑ Push" sends your commits, "↓ Pull" fetches the remote's without ever creating a merge. Never a force push. If a password is asked for, right-click the button to do it in a terminal.
-{} — au travail (sortie récente)	{} — working (recent output)
+{} — au travail	{} — working
 {} — inactif depuis {} : attend peut-être votre réponse	{} — idle for {}: may be waiting for your reply
 Image trop grosse pour l'aperçu ({} Mo)	Image too large to preview ({} MB)
 Ouvrir avec l'application par défaut	Open with the default application
@@ -1334,3 +1321,67 @@ Taille maximale	Maximum size
 Tenir un journal local des erreurs et des plantages	Keep a local log of errors and crashes
 plein	full
 « Enregistrer ce terminal » (palette) crée un fichier .cast (asciinema) de ce qui s'affiche, jamais des touches tapées. Lecture : asciinema play ; GIF : agg.	“Record this terminal” (palette) creates a .cast file (asciinema) of what is displayed, never of keystrokes. Play: asciinema play; GIF: agg.
+Annuler le dernier commit	Undo last commit
+BRANCHES	BRANCHES
+Branche actuelle	Current branch
+Branche « {} »	Branch “{}”
+Branche « {} » récupérée	Branch “{}” checked out
+Branche « {} » supprimée	Branch “{}” deleted
+C'est le premier commit du dépôt : rien avant lui	This is the repository's first commit: nothing before it
+Ce fichier part dans le prochain commit	This file goes into the next commit
+Changements mis de côté	Changes stashed
+Changements mis de côté, branche « {} »	Changes stashed, branch “{}”
+Changements repris	Changes restored
+Changer de branche, en créer une…	Switch branch, create one…
+Chercher ou nommer une nouvelle branche	Search, or name a new branch
+Cochez au moins un fichier	Check at least one file
+Cochez au moins un fichier à commiter	Check at least one file to commit
+Commit : {} (Ctrl+Entrée)	Commit: {} (Ctrl+Enter)
+Commit et pousser	Commit and push
+Créer la branche locale « {} » qui la suit, et passer dessus	Create local branch “{}” tracking it, and switch to it
+Depuis la position actuelle ; vos changements en cours la suivent	From the current position; your uncommitted changes come along
+Dernier commit annulé : ses changements sont gardés	Last commit undone: its changes are kept
+Déjà envoyé : annuler réécrirait l'historique partagé	Already pushed: undoing would rewrite shared history
+Fichier suivant de la liste	Next file in the list
+Historique (graphe)…	History (graph)…
+Inclure	Include
+Inclure dans le commit	Include in commit
+Inclus dans le commit	Included in the commit
+Infos du dépôt distant à jour	Remote info up to date
+Lecture des branches…	Reading branches…
+Les mettre de côté et changer	Stash them and switch
+Lettres, chiffres, / . _ - seulement	Letters, digits, / . _ - only
+Mettre de côté les changements	Stash changes
+Modifier le dernier	Amend last
+Modifier le dernier commit (message et contenu) au lieu d'en créer un	Amend the last commit (message and content) instead of creating one
+Ne pas inclure dans le commit	Exclude from commit
+Nom de branche invalide : {}	Invalid branch name: {}
+Pas inclus dans le commit	Not included in the commit
+Passer sur cette branche	Switch to this branch
+Passer sur cette branche (clic droit : autres actions)	Switch to this branch (right-click: more actions)
+Première ligne : 50 caractères conseillés, 72 au plus	First line: 50 characters recommended, 72 at most
+Remplace le dernier commit (pas encore envoyé) · {} fichier(s) ajouté(s)	Replaces the last commit (not pushed yet) · {} file(s) added
+Reprendre les changements mis de côté	Restore stashed changes
+Reprendre les changements mis de côté ({})	Restore stashed changes ({})
+Récupérer les infos du dépôt distant (git fetch) : rien ne change dans vos fichiers	Fetch remote info (git fetch): your files don't change
+Récupérer les infos du dépôt distant toutes les	Fetch remote info every
+Résumé des changements\n\nDétails (facultatif)	Summary of changes\n\nDetails (optional)
+SUR LE DÉPÔT DISTANT	ON THE REMOTE
+Seulement un commit pas encore envoyé	Only a commit not pushed yet
+Suivant ›	Next ›
+Supprimer la branche	Delete branch
+Tout cocher / tout décocher pour le commit	Check / uncheck all for the commit
+Vos changements en cours empêchent de passer à « {} ».	Your uncommitted changes prevent switching to “{}”.
+git branch -d : refusé si elle contient des commits non fusionnés	git branch -d: refused if it has unmerged commits
+git fetch en arrière-plan : les compteurs ↑ ↓ restent justes. Vos fichiers ne changent jamais.	git fetch in the background: the ↑ ↓ counters stay accurate. Your files never change.
+git reset --soft : le commit disparaît, ses changements restent	git reset --soft: the commit goes away, its changes stay
+git stash -u : l'arbre de travail redevient propre	git stash -u: the working tree becomes clean
+git stash -u, puis git switch : rien n'est perdu, « Reprendre » les ramène	git stash -u, then git switch: nothing is lost, “Restore” brings them back
+tous les changements ({})	all changes ({})
+{} changement(s) mis de côté (menu ⋯ pour les reprendre)	{} stashed change(s) (⋯ menu to restore)
+{} fichier(s) sur {}	{} of {} file(s)
+{} sur {} fichier(s)	{} of {} file(s)
+⚠ Décoché par sécurité (fichier sensible) : {}	⚠ Unchecked for safety (sensitive file): {}
+✓ Commit	✓ Commit
+✓ Modifier le commit	✓ Amend commit
+＋ Créer la branche « {} »	＋ Create branch “{}”

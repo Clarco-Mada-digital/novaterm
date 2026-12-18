@@ -389,6 +389,8 @@ pub struct Config {
     pub dev_agent_notify: bool,
     /// Demander confirmation avant d'envoyer des commits (git push).
     pub dev_push_confirm: bool,
+    /// Récupérer les infos du dépôt distant (git fetch) toutes les N minutes (0 : jamais).
+    pub dev_git_autofetch: u32,
     /// Historique : toutes les branches (sinon la branche courante).
     pub git_log_all: bool,
     /// Afficher le statut de la pull request de la branche (GitHub, via `gh`).
@@ -708,6 +710,7 @@ impl Default for Config {
             dev_right_changes: false,
             dev_agent_notify: true,
             dev_push_confirm: true,
+            dev_git_autofetch: 0,
             git_log_all: true,
             dev_pr_status: true,
             dev_resume_agents: ResumeAgents::Ask,

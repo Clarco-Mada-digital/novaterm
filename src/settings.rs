@@ -967,6 +967,13 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
     });
     card(ui, t("Git"), |ui| {
         ui.checkbox(&mut config.dev_push_confirm, t("Demander confirmation avant de pousser (git push)"));
+        ui.horizontal(|ui| {
+            let mut on = config.dev_git_autofetch > 0;
+            if ui.checkbox(&mut on, t("Récupérer les infos du dépôt distant toutes les")).on_hover_text(t("git fetch en arrière-plan : les compteurs ↑ ↓ restent justes. Vos fichiers ne changent jamais.")).changed() {
+                config.dev_git_autofetch = if on { 10 } else { 0 };
+            }
+            ui.add_enabled(on, egui::DragValue::new(&mut config.dev_git_autofetch).range(1..=240).suffix(" min"));
+        });
         ui.checkbox(&mut config.dev_pr_status, t("Afficher le statut de la pull request (vérifications CI, revue)"));
         hint(ui, t("Avec « gh » (GitHub CLI) installé et connecté : « Créer une PR » après avoir poussé, puis « ● PR #n » coloré selon la CI. Sans gh, la page de création s'ouvre dans le navigateur."));
         hint(ui, t("Colonne Changements : « ↑ Pousser » envoie vos commits, « ↓ Tirer » récupère ceux du dépôt distant sans jamais créer de fusion. Jamais de push forcé. Si un mot de passe est demandé, clic droit sur le bouton pour le faire dans un terminal."));
@@ -1180,6 +1187,10 @@ fn page_dev(ui: &mut egui::Ui, config: &mut Config, st: &mut SettingsUi, catalog
             config.editor_auto_reload = d.editor_auto_reload;
             config.editor_md_read = d.editor_md_read;
             config.editor_lsp = d.editor_lsp;
+            config.dev_push_confirm = d.dev_push_confirm;
+            config.dev_git_autofetch = d.dev_git_autofetch;
+            config.dev_agent_notify = d.dev_agent_notify;
+            config.dev_agent_questions = d.dev_agent_questions;
             // Ce que l'utilisateur a saisi (Spaces, agents) est conservé.
             (config.dev_mode, config.dev_spaces, config.dev_agents_extra) = (mode, spaces, extra);
         }

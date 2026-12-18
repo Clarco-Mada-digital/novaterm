@@ -31,6 +31,9 @@ mod review;
 mod fanout;
 #[path = "dev_wall.rs"]
 mod wall;
+#[path = "dev_git.rs"]
+mod git;
+use git::GitOp;
 use view::{is_image, is_markdown, ImageView};
 use crate::highlight;
 
@@ -220,6 +223,8 @@ pub(super) struct Change {
     pub staged: bool,
     pub added: usize,
     pub removed: usize,
+    /// Ancien nom d'un fichier renommé.
+    pub orig: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -228,6 +233,8 @@ pub(super) struct GitStatus {
     pub changes: Vec<Change>,
     pub error: Option<String>,
     pub sync: Option<SyncInfo>,
+    /// Changements mis de côté (git stash).
+    pub stash: usize,
 }
 
 /// Position de la branche par rapport au dépôt distant (d'après le dernier
@@ -388,6 +395,50 @@ pub(super) enum DiffLine {
 /// Sous-dossier proposé : chemin, dépôt git ?
 type SubDir = (PathBuf, bool);
 
+/// Suivi de l'état d'un agent (voir `dev_watch_agents`).
+pub(super) struct AgentTrack {
+    /// Au travail en ce moment (affiché).
+    pub(super) working: bool,
+    /// Question posée, l'agent étant au repos.
+    pub(super) question: Option<crate::agent_prompt::Question>,
+    /// Début de la période de travail en cours.
+    work_since: Option<std::time::Instant>,
+    /// Dernier signe de travail.
+    pub(super) last_work: std::time::Instant,
+    /// Indicateur « au travail » vu à la dernière lecture de l'écran.
+    marker: bool,
+    /// L'agent a déjà montré un indicateur : on ne se fie plus qu'à eux.
+    has_markers: bool,
+    marker_read: std::time::Instant,
+    marker_at: std::time::Instant,
+    question_read: Option<std::time::Instant>,
+}
+
+impl DevState {
+    /// Le fichier part-il dans le prochain commit ? Coché par défaut, sauf un fichier
+    /// sensible jamais suivi (.env, clé…), décoché tant qu'on ne le coche pas soi-même.
+    pub(super) fn commit_included(&self, c: &Change) -> bool {
+        self.commit_pick.get(&c.path).copied().unwrap_or(!(c.code == '?' && looks_secret(&c.path)))
+    }
+}
+
+impl AgentTrack {
+    fn new(last_output: std::time::Instant) -> Self {
+        let long_ago = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        AgentTrack {
+            working: false,
+            question: None,
+            work_since: None,
+            last_work: last_output,
+            marker: false,
+            has_markers: false,
+            marker_read: long_ago,
+            marker_at: long_ago,
+            question_read: None,
+        }
+    }
+}
+
 struct SpacePicker {
     dir: PathBuf,
     path_text: String,
@@ -477,11 +528,14 @@ enum DevCmd {
     AddSpaceDialog,
     Settings,
     SelectChange(String),
-    /// Indexer (« garder ») ou retirer de l'index : (racine, chemin, indexer ?).
-    Stage(PathBuf, String, bool),
     /// Annuler les modifications d'un fichier (après confirmation).
     Discard(PathBuf, String, char),
-    Commit,
+    /// Cocher / décocher un fichier pour le commit.
+    Pick(String, bool),
+    /// Commit (puis envoi si true).
+    Commit(bool),
+    /// Branche, stash, récupération… (voir dev_git.rs).
+    Git(GitOp),
     /// Envoyer les commits (après confirmation si réglé ainsi).
     Push,
     /// Récupérer les commits distants (avance rapide seulement).
@@ -522,6 +576,22 @@ pub(super) struct DevState {
     diff_rx: Option<Receiver<(String, Vec<DiffLine>)>>,
     commit_msg: String,
     commit_rx: Option<Receiver<Result<String, String>>>,
+    /// Modifier le dernier commit au lieu d'en créer un.
+    commit_amend: bool,
+    /// Envoyer les commits une fois le commit fait.
+    push_after_commit: bool,
+    /// Fichiers cochés / décochés pour le commit (le reste : valeur par défaut).
+    commit_pick: HashMap<String, bool>,
+    /// Opération git en cours (branche, stash, récupération…).
+    git_op: Option<(GitOp, Receiver<Result<String, String>>)>,
+    branches: Vec<git::Branch>,
+    branches_rx: Option<Receiver<Vec<git::Branch>>>,
+    branch_filter: String,
+    /// Dernière récupération automatique (git fetch) ; en cours sans message ?
+    fetch_at: f64,
+    fetch_quiet: bool,
+    /// Changement de branche refusé (changements locaux) : branche visée.
+    switch_blocked: Option<String>,
     /// Envoi ou récupération en cours : (envoi ?, résultat).
     sync_rx: Option<(bool, Receiver<Result<String, String>>)>,
     /// Message de commit en cours de rédaction par l'assistant IA.
@@ -530,10 +600,8 @@ pub(super) struct DevState {
     gemini_api: Option<bool>,
     /// Tâches du projet actif : (racine, date de lecture, tâches).
     tasks: Option<(PathBuf, f64, Vec<crate::tasks::Task>)>,
-    /// Début de la période de travail de chaque agent (sortie continue).
-    agent_busy_since: HashMap<u64, std::time::Instant>,
-    /// Question posée par un agent au repos : (sortie lue jusqu'à, question).
-    agent_wait: HashMap<u64, (std::time::Instant, Option<crate::agent_prompt::Question>)>,
+    /// État de chaque agent (travail, question, repos).
+    agent_track: HashMap<u64, AgentTrack>,
     /// Agents de la session restaurée à reprendre : (panneau, programme).
     resume: Vec<(u64, String)>,
     branch_cache: HashMap<PathBuf, (Option<String>, f64)>,
@@ -633,11 +701,20 @@ impl DevState {
             diff_rx: None,
             commit_msg: String::new(),
             commit_rx: None,
+            commit_amend: false,
+            push_after_commit: false,
+            git_op: None,
+            commit_pick: HashMap::new(),
+            branches: Vec::new(),
+            branches_rx: None,
+            branch_filter: String::new(),
+            fetch_at: 0.0,
+            fetch_quiet: false,
+            switch_blocked: None,
             sync_rx: None,
             commit_ai: None,
             gemini_api: None,
-            agent_busy_since: HashMap::new(),
-            agent_wait: HashMap::new(),
+            agent_track: HashMap::new(),
             resume: Vec::new(),
             tasks: None,
             branch_cache: HashMap::new(),
@@ -1109,16 +1186,14 @@ pub(super) fn parse_status(out: &[u8]) -> Vec<Change> {
         }
         let (x, y) = (p[0] as char, p[1] as char);
         let path = String::from_utf8_lossy(&p[3..]).to_string();
-        if x == 'R' || x == 'C' {
-            parts.next(); // ancien nom
-        }
+        let orig = if x == 'R' || x == 'C' { parts.next().map(|o| String::from_utf8_lossy(o).to_string()) } else { None };
         let (code, staged) = match (x, y) {
             ('?', '?') => ('?', false),
             ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D') => ('U', false),
             (x, ' ') => (x, true),
             (_, y) => (y, x != ' '),
         };
-        changes.push(Change { path, code, staged, added: 0, removed: 0 });
+        changes.push(Change { path, code, staged, added: 0, removed: 0, orig: orig.filter(|_| x == 'R') });
     }
     changes
 }
@@ -1136,6 +1211,9 @@ fn parse_numstat(out: &str, changes: &mut [Change]) {
         }
     }
 }
+
+/// Lignes d'un nouveau fichier : (date de modification, taille, lignes).
+type LineCount = (std::time::SystemTime, u64, usize);
 
 fn spawn_git_status(root: PathBuf) -> Receiver<GitStatus> {
     let (tx, rx) = mpsc::channel();
@@ -1158,18 +1236,35 @@ fn spawn_git_status(root: PathBuf) -> Receiver<GitStatus> {
                     }
                 }
                 st.changes = parse_status(body);
+                st.stash = git::stash_count(&root);
                 for args in [&["diff", "--numstat"][..], &["diff", "--cached", "--numstat"][..]] {
                     if let Ok(o) = git_cmd(&root).args(args).output() {
                         parse_numstat(&String::from_utf8_lossy(&o.stdout), &mut st.changes);
                     }
                 }
-                // Lignes des nouveaux fichiers : seulement les petits, et pas des milliers
-                // (relu toutes les quelques secondes).
+                // Lignes des nouveaux fichiers : seulement les petits, et pas des milliers.
+                // Gardées en mémoire tant que le fichier ne change pas (le statut est
+                // relu toutes les quelques secondes).
+                static LINES: std::sync::Mutex<Option<HashMap<PathBuf, LineCount>>> = std::sync::Mutex::new(None);
+                let mut cache = LINES.lock().unwrap_or_else(|e| e.into_inner());
+                let cache = cache.get_or_insert_with(HashMap::new);
+                if cache.len() > 5000 {
+                    cache.clear();
+                }
                 for c in st.changes.iter_mut().filter(|c| c.code == '?').take(300) {
                     let p = root.join(&c.path);
-                    if std::fs::metadata(&p).is_ok_and(|m| m.len() <= 512 * 1024) {
-                        if let Ok(text) = std::fs::read_to_string(&p) {
-                            c.added = text.lines().count();
+                    let Ok(m) = std::fs::metadata(&p) else { continue };
+                    if m.len() > 512 * 1024 {
+                        continue;
+                    }
+                    let mtime = m.modified().unwrap_or(std::time::UNIX_EPOCH);
+                    match cache.get(&p) {
+                        Some((t, len, n)) if *t == mtime && *len == m.len() => c.added = *n,
+                        _ => {
+                            if let Ok(text) = std::fs::read_to_string(&p) {
+                                c.added = text.lines().count();
+                                cache.insert(p, (mtime, m.len(), c.added));
+                            }
                         }
                     }
                 }
@@ -1359,7 +1454,9 @@ pub(super) fn discard_change(root: &Path, path: &str, code: char) -> Result<(), 
     }
 }
 
-fn spawn_commit(root: PathBuf, message: String, stage_all: bool) -> Receiver<Result<String, String>> {
+/// Commit. `files` : (fichiers à inclure, fichiers à laisser de côté) ; None : l'index
+/// tel quel (rien n'est ajouté).
+fn spawn_commit(root: PathBuf, message: String, files: Option<(Vec<String>, Vec<String>)>, amend: bool) -> Receiver<Result<String, String>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let run = |args: &[&str]| -> Result<String, String> {
@@ -1372,24 +1469,22 @@ fn spawn_commit(root: PathBuf, message: String, stage_all: bool) -> Receiver<Res
             }
         };
         let res = (|| {
-            let mut skipped = Vec::new();
-            if stage_all {
-                run(&["add", "-A"])?;
-                // Fichiers sensibles jamais suivis (.env, clés…) : pas d'ajout implicite.
-                let new = run(&["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]).unwrap_or_default();
-                skipped = new.split('\0').filter(|p| !p.is_empty() && looks_secret(p)).map(String::from).collect();
-                if !skipped.is_empty() {
+            if let Some((include, exclude)) = &files {
+                // Par paquets : une très longue liste ne dépasse pas la taille d'une commande.
+                for chunk in exclude.chunks(200) {
                     let mut args = vec!["reset", "-q", "--"];
-                    args.extend(skipped.iter().map(String::as_str));
+                    args.extend(chunk.iter().map(String::as_str));
+                    // Dépôt sans commit : rien n'était indexé de toute façon.
+                    let _ = run(&args);
+                }
+                for chunk in include.chunks(200) {
+                    let mut args = vec!["add", "-A", "--"];
+                    args.extend(chunk.iter().map(String::as_str));
                     run(&args)?;
                 }
             }
-            let out = run(&["commit", "-m", &message])?;
-            let mut summary = out.lines().next().unwrap_or("").to_string();
-            if !skipped.is_empty() {
-                summary.push_str(&crate::i18n::tf(" — non inclus par sécurité : {}", &[&skipped.join(", ")]));
-            }
-            Ok(summary)
+            let out = if amend { run(&["commit", "--amend", "-m", &message])? } else { run(&["commit", "-m", &message])? };
+            Ok(out.lines().next().unwrap_or("").to_string())
         })();
         let _ = tx.send(res);
     });
@@ -1487,55 +1582,71 @@ impl NovaApp {
         self.dev.scanned = self.panes.keys().copied().collect();
     }
 
-    /// Un agent qui travaillait (sortie continue) s'arrête : il a fini, ou attend
-    /// une réponse. Notification si on ne le regarde pas, pastille sur l'onglet.
+    /// Suit l'état de chaque agent : au travail, attend une réponse, au repos.
+    /// Notification quand il finit ou pose une question, si on ne le regarde pas.
+    ///
+    /// Signes de travail, du plus sûr au moins sûr :
+    /// 1. l'indicateur de l'agent (« esc to interrupt », titre animé…) ;
+    /// 2. pour un agent qui n'en montre jamais : une sortie continue, hors écho de la
+    ///    frappe et redessins provoqués par un clic ou un changement de focus.
     fn dev_watch_agents(&mut self) {
-        const MIN_WORK: f32 = 8.0;
-        const QUIET: f32 = 3.0;
         let focused_window = self.ctx.input(|i| i.focused);
         let visible: Vec<u64> = self.tabs.get(self.active).map(|t| t.tree.leaves()).unwrap_or_default();
-        let mut done = Vec::new();
         let agents: Vec<(u64, String)> = self.dev.pane_agent.iter().map(|(k, v)| (*k, v.clone())).collect();
-        self.dev.agent_busy_since.retain(|id, _| agents.iter().any(|(a, _)| a == id));
-        self.dev.agent_wait.retain(|id, _| agents.iter().any(|(a, _)| a == id));
+        self.dev.agent_track.retain(|id, _| agents.iter().any(|(a, _)| a == id));
+        let now = std::time::Instant::now();
+        let mut done = Vec::new();
         let mut asking = Vec::new();
-        for (id, bin) in agents.clone() {
-            let Some(p) = self.panes.get(&id) else { continue };
-            let quiet = p.last_output.elapsed().as_secs_f32();
-            // Au repos : l'écran pose-t-il une question ? (relu seulement s'il a changé)
-            if quiet < 0.8 || !self.config.dev_agent_questions {
-                self.dev.agent_wait.remove(&id);
-            } else if self.dev.agent_wait.get(&id).is_none_or(|(at, _)| *at != p.last_output) {
-                let q = crate::agent_prompt::detect(&p.screen_text());
-                let before = self.dev.agent_wait.get(&id).and_then(|(_, q)| q.clone());
-                if q.is_some() && before.is_none() {
-                    asking.push((id, bin.clone(), q.clone().map(|q| q.text).unwrap_or_default()));
-                }
-                self.dev.agent_wait.insert(id, (p.last_output, q));
-            }
-        }
         for (id, bin) in agents {
             let Some(p) = self.panes.get(&id) else { continue };
+            let tr = self.dev.agent_track.entry(id).or_insert_with(|| AgentTrack::new(p.last_output));
             let quiet = p.last_output.elapsed().as_secs_f32();
-            if quiet < 1.5 {
-                self.dev.agent_busy_since.entry(id).or_insert_with(|| p.last_output);
-            } else if quiet >= QUIET {
-                if let Some(since) = self.dev.agent_busy_since.remove(&id) {
-                    if p.last_output.duration_since(since).as_secs_f32() >= MIN_WORK {
+            // Indicateur relu quand l'écran a changé (au plus ~3 fois par seconde).
+            if p.last_output != tr.marker_read && tr.marker_at.elapsed().as_secs_f32() >= 0.3 {
+                tr.marker_read = p.last_output;
+                tr.marker_at = now;
+                tr.marker = crate::agent_prompt::working(&p.near_cursor_text(14), &p.title);
+                tr.has_markers |= tr.marker;
+            }
+            // Sortie juste après une entrée (écho, redessin) : pas du travail.
+            let active = tr.marker || (!tr.has_markers && p.last_own_output.elapsed().as_secs_f32() < 1.5);
+            if active {
+                tr.work_since.get_or_insert(now);
+                tr.last_work = now;
+                tr.question = None;
+                tr.question_read = None;
+            }
+            tr.working = active;
+            // Au repos : l'écran pose-t-il une question ? (relu seulement s'il a changé)
+            if !active && quiet >= 0.8 && tr.question_read != Some(p.last_output) {
+                tr.question_read = Some(p.last_output);
+                let q = if self.config.dev_agent_questions { crate::agent_prompt::detect(&p.screen_text()) } else { None };
+                if q.is_some() && tr.question.is_none() {
+                    asking.push((id, bin.clone(), q.as_ref().map(|q| q.text.clone()).unwrap_or_default()));
+                }
+                tr.question = q;
+            }
+            // Fin d'une vraie période de travail (assez longue), sans question.
+            let settle = if tr.has_markers { 1.5 } else { 3.0 };
+            if !active && tr.last_work.elapsed().as_secs_f32() >= settle {
+                if let Some(since) = tr.work_since.take() {
+                    let min_work = if tr.has_markers { 3.0 } else { 8.0 };
+                    if tr.last_work.duration_since(since).as_secs_f32() >= min_work && tr.question.is_none() {
                         done.push((id, bin));
                     }
                 }
             }
         }
         // Une question : on prévient (et la fin de travail n'est pas annoncée deux fois).
+        // Une question : on prévient (et la fin de travail n'est pas annoncée deux fois).
         for (id, bin, question) in asking {
             done.retain(|(d, _)| *d != id);
-            self.dev.agent_busy_since.remove(&id);
+            if let Some(tr) = self.dev.agent_track.get_mut(&id) {
+                tr.work_since = None;
+            }
+            // L'onglet montre « ? » tant que la question est là (voir la barre d'onglets).
             if focused_window && visible.contains(&id) {
                 continue;
-            }
-            if let Some(tab) = self.tabs.iter_mut().find(|t| t.tree.contains(id)) {
-                tab.activity = Some(Some(true));
             }
             if !self.config.dev_agent_notify {
                 continue;
@@ -1564,7 +1675,7 @@ impl NovaApp {
             let name = self.agent_name(&bin);
             let space = self.dev.pane_space.get(&id).map(|s| display_name(s)).unwrap_or_default();
             let title = crate::i18n::tf("{} a terminé", &[&name]);
-            let body = crate::i18n::tf("Ou attend votre réponse — {}", &[&space]);
+            let body = space;
             if !focused_window {
                 platform::notify(&title, &body);
                 if self.config.notify_sound {
@@ -1573,6 +1684,27 @@ impl NovaApp {
             }
             self.toast(format!("{title} · {body}"));
         }
+    }
+
+    /// Agent au travail (indicateur, ou sortie récente pour un simple terminal).
+    pub(super) fn dev_pane_busy(&self, id: u64) -> bool {
+        match self.dev.agent_track.get(&id) {
+            Some(t) => t.working,
+            None => self.panes.get(&id).is_some_and(|p| p.running.is_some() || p.last_output.elapsed().as_secs_f32() < 1.5),
+        }
+    }
+
+    /// Aucun agent suivi (rien à vérifier par onglet).
+    pub(super) fn dev_no_agents(&self) -> bool {
+        self.dev.agent_track.is_empty()
+    }
+
+    pub(super) fn dev_pane_asking(&self, id: u64) -> bool {
+        self.dev.agent_track.get(&id).is_some_and(|t| !t.working && t.question.is_some())
+    }
+
+    pub(super) fn dev_pane_question(&self, id: u64) -> Option<crate::agent_prompt::Question> {
+        self.dev.agent_track.get(&id).filter(|t| !t.working).and_then(|t| t.question.clone())
     }
 
     /// Agent qui tourne dans un panneau (pour la sauvegarde de session).
@@ -1906,6 +2038,20 @@ impl NovaApp {
         }
     }
 
+    /// « Commit et pousser » : l'envoi suit le commit (avec confirmation si réglé ainsi).
+    fn dev_after_commit_push(&mut self) {
+        let Some(st) = &self.dev.git else { return };
+        let Some(sync) = st.sync.clone() else { return };
+        let root = st.root.clone();
+        if sync.push_args().is_none() {
+            self.toast(t("Aucun dépôt distant : ajoutez-en un (git remote add origin <adresse>)"));
+        } else if self.config.dev_push_confirm {
+            self.ask_confirm(ConfirmKind::Push(root, sync), Vec::new());
+        } else {
+            self.dev_push(root, &sync);
+        }
+    }
+
     fn ask_discard(&mut self, root: PathBuf, path: String, code: char) {
         self.ask_confirm(ConfirmKind::Discard(root, path, code), Vec::new());
     }
@@ -2043,11 +2189,12 @@ impl NovaApp {
                 DevCmd::CreatePr(root, sync) => self.dev_open_pr(root, sync),
                 DevCmd::AnswerAgent(id, keys) => {
                     // La question doit être toujours là (pas de touche envoyée « à l'aveugle »).
-                    if self.dev.agent_wait.get(&id).is_some_and(|(_, q)| q.as_ref().is_some_and(|q| q.choices.iter().any(|c| c.keys == keys))) {
+                    if let Some(tr) = self.dev.agent_track.get_mut(&id).filter(|tr| tr.question.as_ref().is_some_and(|q| q.choices.iter().any(|c| c.keys == keys))) {
                         if let Some(p) = self.panes.get_mut(&id) {
                             p.write_input(keys.as_bytes());
                             // Relu seulement quand l'agent aura de nouveau écrit.
-                            self.dev.agent_wait.insert(id, (p.last_output, None));
+                            tr.question = None;
+                            tr.question_read = Some(p.last_output);
                         }
                     }
                 }
@@ -2113,15 +2260,6 @@ impl NovaApp {
                     self.settings_ui.page = settings::Page::Dev;
                     self.settings_open = true;
                 }
-                DevCmd::Stage(root, path, stage) => {
-                    let args: Vec<&str> = if stage { vec!["add", "-A", "--", &path] } else { vec!["reset", "-q", "--", &path] };
-                    match git_cmd(&root).args(&args).output() {
-                        Ok(o) if o.status.success() => {}
-                        Ok(o) => self.toast(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-                        Err(_) => self.toast(t("git est introuvable")),
-                    }
-                    self.dev.git_at = -10.0;
-                }
                 DevCmd::Discard(root, path, code) => self.ask_discard(root, path, code),
                 DevCmd::SelectChange(path) => {
                     self.dev.selected_change = Some(path.clone());
@@ -2137,18 +2275,34 @@ impl NovaApp {
                     self.dev.dir_cache.clear();
                     self.dev.flat_cache = None;
                 }
-                DevCmd::Commit => {
+                DevCmd::Commit(push) => {
                     let msg = self.dev.commit_msg.trim().to_string();
                     let Some(st) = &self.dev.git else { continue };
                     if msg.is_empty() {
                         self.toast(t("Écrivez d'abord un message de commit"));
                         continue;
                     }
-                    if st.changes.is_empty() || self.dev.commit_rx.is_some() {
+                    let amend = self.dev.commit_amend;
+                    if (st.changes.is_empty() && !amend) || self.dev.commit_rx.is_some() {
                         continue;
                     }
-                    let stage_all = !st.changes.iter().any(|c| c.staged);
-                    self.dev.commit_rx = Some(spawn_commit(st.root.clone(), msg, stage_all));
+                    // Fichiers cochés : inclus ; décochés : laissés de côté (même s'ils étaient indexés).
+                    let (mut include, mut exclude) = (Vec::new(), Vec::new());
+                    for c in &st.changes {
+                        let list = if self.dev.commit_included(c) { &mut include } else { &mut exclude };
+                        list.push(c.path.clone());
+                        list.extend(c.orig.clone());
+                    }
+                    if include.is_empty() && !amend {
+                        self.toast(t("Cochez au moins un fichier à commiter"));
+                        continue;
+                    }
+                    self.dev.push_after_commit = push;
+                    self.dev.commit_rx = Some(spawn_commit(st.root.clone(), msg, Some((include, exclude)), amend));
+                }
+                DevCmd::Git(op) => self.dev_git_op(op),
+                DevCmd::Pick(path, on) => {
+                    self.dev.commit_pick.insert(path, on);
                 }
                 DevCmd::Push => {
                     let Some(st) = &self.dev.git else { continue };
@@ -2430,6 +2584,8 @@ impl NovaApp {
                         }
                     }
                 }
+                // Choix des fichiers disparus (commités, annulés) : oubliés.
+                self.dev.commit_pick.retain(|p, _| st.changes.iter().any(|c| &c.path == p));
                 self.dev.git = Some(st);
                 self.dev.git_rx = None;
             }
@@ -2440,15 +2596,23 @@ impl NovaApp {
                 self.dev.diff_rx = None;
             }
         }
+        self.dev_poll_git_op();
         if let Some(rx) = &self.dev.commit_rx {
             if let Ok(res) = rx.try_recv() {
                 self.dev.commit_rx = None;
                 match res {
                     Ok(summary) => {
                         self.dev.commit_msg.clear();
+                        self.dev.commit_amend = false;
                         self.toast(crate::i18n::tf("Commit créé : {}", &[&truncate(&summary, 60)]));
+                        if std::mem::take(&mut self.dev.push_after_commit) {
+                            self.dev_after_commit_push();
+                        }
                     }
-                    Err(e) => self.toast(crate::i18n::tf("Commit impossible : {}", &[&truncate(&e, 160)])),
+                    Err(e) => {
+                        self.dev.push_after_commit = false;
+                        self.toast(crate::i18n::tf("Commit impossible : {}", &[&truncate(&e, 160)]));
+                    }
                 }
                 self.dev.git_at = -10.0;
             }
@@ -2474,6 +2638,15 @@ impl NovaApp {
             }
         }
         let Some(root) = root else { return };
+        // Récupération automatique (si réglée), seulement avec une branche suivie.
+        let every = self.config.dev_git_autofetch as f64 * 60.0;
+        if every > 0.0 && time - self.dev.fetch_at > every && self.dev.git_op.is_none() && self.dev.sync_rx.is_none() {
+            if let Some(st) = self.dev.git.as_ref().filter(|g| g.root == root && g.sync.as_ref().is_some_and(|s| s.upstream.is_some())) {
+                self.dev.fetch_at = time;
+                self.dev.fetch_quiet = true;
+                self.dev.git_op = Some((GitOp::Fetch, spawn_sync(st.root.clone(), vec!["fetch".into(), "--prune".into()])));
+            }
+        }
         let other_root = self.dev.git.as_ref().is_some_and(|g| g.root != root);
         if other_root {
             self.dev.git = None;
@@ -2505,8 +2678,15 @@ impl NovaApp {
         // Le statut sert aussi à colorer l'arborescence : on le lit dès que la colonne est là.
         let need_git = self.config.dev_right;
         self.dev_poll_git(time, if need_git { space.as_deref() } else { None });
-        if need_git || self.dev.git_rx.is_some() || self.dev.commit_rx.is_some() || self.dev.sync_rx.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(500));
+        // Résultat attendu d'un fil git : on regarde souvent. Sinon, un seul réveil,
+        // à la prochaine relecture du statut (pas d'images inutiles au repos).
+        let pending = self.dev.git_rx.is_some() || self.dev.commit_rx.is_some() || self.dev.sync_rx.is_some() || self.dev.git_op.is_some() || self.dev.branches_rx.is_some() || self.dev.diff_rx.is_some();
+        if pending {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        } else if need_git {
+            let every = if ctx.input(|i| i.focused) { GIT_EVERY } else { GIT_EVERY * 5.0 };
+            let due = (self.dev.git_at + every - time).max(0.05);
+            ctx.request_repaint_after(Duration::from_secs_f64(due + 0.01));
         }
         let mut cmds = Vec::new();
         if self.config.dev_left {
@@ -2542,8 +2722,9 @@ impl NovaApp {
             .iter()
             .filter_map(|(id, bin)| {
                 let p = self.panes.get(id)?;
-                let since = p.last_output.elapsed().as_secs();
-                let busy = p.last_output.elapsed().as_secs_f32() < 1.5;
+                let tr = self.dev.agent_track.get(id);
+                let since = tr.map(|t| t.last_work).unwrap_or(p.last_output).elapsed().as_secs();
+                let busy = tr.map_or(p.last_output.elapsed().as_secs_f32() < 1.5, |t| t.working);
                 let sp = self.dev.pane_space.get(id).map(|s| display_name(s)).unwrap_or_default();
                 Some((*id, self.agent_name(bin), sp, busy, since))
             })
@@ -2839,7 +3020,7 @@ impl NovaApp {
                         ui.add(egui::Label::new(egui::RichText::new(msg).small().color(dim)).wrap());
                     }
                     for (id, name, sp, busy, since) in &running {
-                        let question = self.dev.agent_wait.get(id).and_then(|(_, q)| q.clone()).filter(|_| !*busy);
+                        let question = self.dev.agent_track.get(id).and_then(|t| t.question.clone()).filter(|_| !*busy);
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
                         let painter = ui.painter();
                         if question.is_some() {
@@ -2882,7 +3063,7 @@ impl NovaApp {
                         let tip = if let Some(q) = &question {
                             crate::i18n::tf("{} attend votre réponse : {}", &[name, &q.text])
                         } else if *busy {
-                            crate::i18n::tf("{} — au travail (sortie récente)", &[name])
+                            crate::i18n::tf("{} — au travail", &[name])
                         } else {
                             crate::i18n::tf("{} — inactif depuis {} : attend peut-être votre réponse", &[name, &fmt_ago(*since)])
                         };
@@ -3039,7 +3220,12 @@ impl NovaApp {
                 ui.horizontal(|ui| {
                     ui.add(egui::Label::new(egui::RichText::new(display_name(root)).strong().color(fg)).truncate()).on_hover_text(tilde(root));
                     if let Some(b) = self.dev.branch(root, time) {
-                        branch_label(ui, &b, dim);
+                        // Avec git lu pour ce dossier : la branche ouvre son menu.
+                        if self.dev.git.as_ref().is_some_and(|g| g.root == root && g.error.is_none()) {
+                            self.branch_chip(ui, root, &b, cmds);
+                        } else {
+                            branch_label(ui, &b, dim);
+                        }
                     }
                 });
                 ui.separator();
@@ -3743,17 +3929,12 @@ impl NovaApp {
             ui.add(egui::Label::new(egui::RichText::new(e).small().color(dim)).wrap());
             return;
         }
-        // Zone de commit en bas (réservée d'abord).
-        let commit_h = 96.0;
+        // Zone de commit en bas (réservée d'abord ; hauteur mesurée à l'image précédente).
+        let card_id = Id::new("dev_commit_card_h");
+        let card_h = ui.data(|d| d.get_temp::<f32>(card_id)).unwrap_or(124.0);
+        let commit_h = card_h + 8.0;
         let avail = ui.available_height();
-        let (tot_a, tot_r) = st.changes.iter().fold((0, 0), |(a, r), c| (a + c.added, r + c.removed));
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tf("{} fichier(s)", &[&st.changes.len()])).small().color(dim));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(format!("-{tot_r}")).small().color(red));
-                ui.label(egui::RichText::new(format!("+{tot_a}")).small().color(green));
-            });
-        });
+        self.render_changes_header(ui, &st, cmds);
         if let Some(sync) = &st.sync {
             if sync.upstream.is_some() {
                 let time = ui.input(|i| i.time);
@@ -3786,7 +3967,12 @@ impl NovaApp {
                 };
                 let code = if c.code == '?' { 'U' } else { c.code };
                 let code = if c.code == 'U' { '!' } else { code };
-                painter.text(Pos2::new(rect.left() + 10.0, rect.center().y), egui::Align2::CENTER_CENTER, code.to_string(), egui::FontId::monospace(12.0), code_color);
+                // Case : ce fichier part-il dans le commit ?
+                let included = self.dev.commit_included(c);
+                let check_hit = Rect::from_min_size(rect.min, Vec2::new(22.0, rect.height()));
+                let on_check = resp.hover_pos().is_some_and(|p| check_hit.contains(p));
+                git::paint_check(painter, Pos2::new(rect.left() + 10.0, rect.center().y), Some(included), rgb(self.theme.cursor), fg, on_check);
+                painter.text(Pos2::new(rect.left() + 28.0, rect.center().y), egui::Align2::CENTER_CENTER, code.to_string(), egui::FontId::monospace(12.0), code_color);
                 let stats = match (c.added, c.removed) {
                     (0, 0) => String::new(),
                     (a, 0) => format!("+{a}"),
@@ -3803,15 +3989,20 @@ impl NovaApp {
                 job.append(&file, 0.0, egui::TextFormat::simple(egui::FontId::proportional(12.5), fg));
                 let galley = painter.layout_job(job);
                 let clip = Rect::from_min_max(rect.min, Pos2::new(rect.right() - stats_w - 10.0, rect.max.y));
-                let icon = Rect::from_center_size(Pos2::new(rect.left() + 29.0, rect.center().y), Vec2::splat(14.0));
+                let icon = Rect::from_center_size(Pos2::new(rect.left() + 46.0, rect.center().y), Vec2::splat(14.0));
                 let parent = dir.trim_end_matches('/').rsplit('/').next().filter(|p| !p.is_empty());
                 self.icons.paint(painter, icon, &file, parent, false, false, rgb(self.theme.cursor), fg, rgb(self.theme.background));
-                painter.with_clip_rect(clip).galley(Pos2::new(rect.left() + 40.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+                let name_color = if included { fg } else { fg.gamma_multiply(0.5) };
+                painter.with_clip_rect(clip).galley(Pos2::new(rect.left() + 57.0, rect.center().y - galley.size().y / 2.0), galley, name_color);
                 painter.text(Pos2::new(rect.right() - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, stats, egui::FontId::monospace(11.0), dim);
-                let tip = if c.staged { t("Indexé (git add)") } else { t("Non indexé") };
+                let tip = if included { t("Inclus dans le commit") } else { t("Pas inclus dans le commit") };
                 let resp = resp.on_hover_text(format!("{} — {tip}", c.path));
                 if resp.clicked() {
-                    cmds.push(DevCmd::SelectChange(c.path.clone()));
+                    if on_check {
+                        self.dev.commit_pick.insert(c.path.clone(), !included);
+                    } else {
+                        cmds.push(DevCmd::SelectChange(c.path.clone()));
+                    }
                 }
                 resp.context_menu(|ui| {
                     let abs = st.root.join(&c.path);
@@ -3832,9 +4023,9 @@ impl NovaApp {
                         ui.close_menu();
                     }
                     ui.separator();
-                    let (label, stage) = if c.staged { (t("Retirer de l'index"), false) } else { (t("✓ Garder (indexer)"), true) };
+                    let label = if included { t("Ne pas inclure dans le commit") } else { t("Inclure dans le commit") };
                     if ui.button(label).clicked() {
-                        cmds.push(DevCmd::Stage(st.root.clone(), c.path.clone(), stage));
+                        cmds.push(DevCmd::Pick(c.path.clone(), !included));
                         ui.close_menu();
                     }
                     if ui.button(t("↶ Annuler les modifications…")).clicked() {
@@ -3858,12 +4049,11 @@ impl NovaApp {
                     let c = &st.changes[i];
                     // Fichier suivant de la liste : la revue s'enchaîne.
                     let next = st.changes.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| st.changes.get(j))).map(|n| n.path.clone());
-                    if c.staged {
-                        if ui.small_button(t("Retirer de l'index")).on_hover_text("git reset").clicked() {
-                            cmds.push(DevCmd::Stage(st.root.clone(), c.path.clone(), false));
-                        }
-                    } else if ui.small_button(egui::RichText::new(t("✓ Garder")).color(green)).on_hover_text(t("Indexer ce fichier (git add) et passer au suivant")).clicked() {
-                        cmds.push(DevCmd::Stage(st.root.clone(), c.path.clone(), true));
+                    let mut included = self.dev.commit_included(c);
+                    if ui.checkbox(&mut included, t("Inclure")).on_hover_text(t("Ce fichier part dans le prochain commit")).changed() {
+                        cmds.push(DevCmd::Pick(c.path.clone(), included));
+                    }
+                    if ui.small_button(t("Suivant ›")).on_hover_text(t("Fichier suivant de la liste")).clicked() {
                         if let Some(n) = next.clone() {
                             cmds.push(DevCmd::SelectChange(n));
                         }
@@ -3880,46 +4070,13 @@ impl NovaApp {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(t("Cliquez sur un fichier pour voir ses modifications.")).small().color(dim));
         }
-        // Commit.
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            let staged = st.changes.iter().filter(|c| c.staged).count();
-            let what = if staged > 0 {
-                crate::i18n::tf("Commit des {} fichier(s) indexé(s)", &[&staged])
-            } else {
-                crate::i18n::tf("Commit de tous les changements ({})", &[&st.changes.len()])
-            };
-            let secrets: Vec<&str> = if staged == 0 { st.changes.iter().filter(|c| c.code == '?' && looks_secret(&c.path)).map(|c| c.path.as_str()).collect() } else { Vec::new() };
-            if !secrets.is_empty() {
-                ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("⚠ Non inclus (fichiers sensibles) : {}", &[&secrets.join(", ")])).small().color(yellow)).wrap());
-            }
-            ui.horizontal(|ui| {
-                let busy = self.dev.commit_rx.is_some();
-                let enabled = !busy && !self.dev.commit_msg.trim().is_empty();
-                let label = if busy { t("Commit…") } else { t("Commit") };
-                if ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(&what).on_disabled_hover_text(t("Écrivez d'abord un message de commit")).clicked() {
-                    cmds.push(DevCmd::Commit);
-                }
-                let writing = self.dev.commit_ai.is_some();
-                let ai_tip = crate::i18n::tf("Rédiger le message avec l'assistant IA ({})", &[&self.config.ai_provider.label()]);
-                if writing {
-                    ui.spinner();
-                } else if ui.add_enabled(!busy, egui::Button::new("✨")).on_hover_text(ai_tip).clicked() {
-                    cmds.push(DevCmd::AiCommitMsg(st.root.clone()));
-                }
-                ui.label(egui::RichText::new(&what).small().color(dim));
-            });
-            let r = ui.add(
-                egui::TextEdit::multiline(&mut self.dev.commit_msg)
-                    .id(Id::new("dev_commit_msg"))
-                    .hint_text(t("Message de commit (Ctrl+Entrée pour valider)"))
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY),
-            );
-            if r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && (i.modifiers.ctrl || i.modifiers.command)) {
-                self.dev.commit_msg = self.dev.commit_msg.trim_end().to_string();
-                cmds.push(DevCmd::Commit);
-            }
-        });
+        // Commit, collé en bas.
+        ui.add_space((ui.available_height() - card_h - 2.0).max(4.0));
+        let h = ui.scope(|ui| self.render_commit_box(ui, &st, cmds)).response.rect.height();
+        if (h - card_h).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(card_id, h));
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Ligne « branche → distant » avec les boutons Pousser / Tirer.
@@ -4270,20 +4427,23 @@ pub(super) fn top_toggle(ui: &mut egui::Ui, icon: TopIcon, label: &str, active: 
             p.line_segment([Pos2::new(bar.right(), r.top()), Pos2::new(bar.right(), r.bottom())], stroke);
         }
         TopIcon::Files => paint_fs_icon(p, c, false, color),
-        TopIcon::Changes => {
-            let (x0, x1) = (c.x - 3.0, c.x + 3.5);
-            let (top, bot) = (c.y - 5.0, c.y + 5.0);
-            p.line_segment([Pos2::new(x0, top + 1.6), Pos2::new(x0, bot - 1.6)], stroke);
-            p.circle_stroke(Pos2::new(x0, bot), 1.6, stroke);
-            p.circle_stroke(Pos2::new(x0, top), 1.6, stroke);
-            p.circle_stroke(Pos2::new(x1, top + 2.0), 1.6, stroke);
-            p.line_segment([Pos2::new(x1, top + 3.6), Pos2::new(x0 + 0.8, bot - 2.5)], stroke);
-        }
+        TopIcon::Changes => paint_branch_icon(p, c, stroke),
     }
     if !label.is_empty() {
         p.galley(Pos2::new(c.x + icon_w / 2.0 + gap, rect.center().y - galley.size().y / 2.0), galley, color);
     }
     resp
+}
+
+/// Icône de branche git (deux points reliés), centrée sur `c`.
+pub(super) fn paint_branch_icon(p: &egui::Painter, c: Pos2, stroke: Stroke) {
+    let (x0, x1) = (c.x - 3.0, c.x + 3.5);
+    let (top, bot) = (c.y - 5.0, c.y + 5.0);
+    p.line_segment([Pos2::new(x0, top + 1.6), Pos2::new(x0, bot - 1.6)], stroke);
+    p.circle_stroke(Pos2::new(x0, bot), 1.6, stroke);
+    p.circle_stroke(Pos2::new(x0, top), 1.6, stroke);
+    p.circle_stroke(Pos2::new(x1, top + 2.0), 1.6, stroke);
+    p.line_segment([Pos2::new(x1, top + 3.6), Pos2::new(x0 + 0.8, bot - 2.5)], stroke);
 }
 
 /// Séparation horizontale que l'on peut tirer à la souris. Renvoie le déplacement vertical.
@@ -4390,8 +4550,8 @@ mod tests {
         assert_eq!((a.code, a.added, a.removed), ('M', 1, 1));
         let (_, lines) = spawn_git_diff(dir.clone(), a.clone()).recv().unwrap();
         assert!(lines.iter().any(|l| matches!(l, DiffLine::Add(_, s) if s == "trois")));
-        let res = spawn_commit(dir.clone(), "deuxième".into(), true).recv().unwrap();
-        assert!(res.as_ref().is_ok_and(|s| s.contains(".env")), "{res:?}");
+        let res = spawn_commit(dir.clone(), "deuxième".into(), Some((vec!["a.txt".into(), "b.txt".into()], vec![".env".into()])), false).recv().unwrap();
+        assert!(res.is_ok(), "{res:?}");
         // Le .env n'a pas été commité : il reste seul dans les changements.
         let left = spawn_git_status(dir.clone()).recv().unwrap().changes;
         assert_eq!(left.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), vec![".env"]);
@@ -4578,3 +4738,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+

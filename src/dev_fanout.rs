@@ -171,8 +171,8 @@ impl NovaApp {
             .members
             .iter()
             .map(|m| {
-                let busy = self.panes.get(&m.pane).is_some_and(|p| p.last_output.elapsed().as_secs_f32() < 1.5);
-                let asking = self.dev.agent_wait.get(&m.pane).is_some_and(|(_, q)| q.is_some());
+                let busy = self.dev_pane_busy(m.pane);
+                let asking = self.dev_pane_asking(m.pane);
                 (m.clone(), busy, asking)
             })
             .collect();

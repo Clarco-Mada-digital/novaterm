@@ -186,6 +186,12 @@ pub struct Pane {
     pub vis_images: Vec<(i32, usize, u32)>,
     /// Dernière activité (sortie du programme), pour l'indicateur d'onglet.
     pub last_output: Instant,
+    /// Dernière entrée envoyée (touches, souris, focus) : la sortie qui suit de près
+    /// n'est qu'un écho ou un redessin, pas du travail.
+    pub last_input: Instant,
+    /// Dernière sortie qui n'est pas la réponse immédiate à une entrée (le programme
+    /// travaille de lui-même).
+    pub last_own_output: Instant,
     /// Astuces calculées pour les blocs en échec (id du bloc → astuces).
     pub tips: HashMap<u32, Vec<crate::helpers::Tip>>,
     /// Dernière notification demandée par un programme (anti-spam).
@@ -328,6 +334,8 @@ impl Pane {
             kitty: KittyState::default(),
             vis_images: Vec::new(),
             last_output: Instant::now(),
+            last_input: Instant::now(),
+            last_own_output: Instant::now(),
             recorder: None,
             last_app_notify: None,
             tips: HashMap::new(),
@@ -367,6 +375,9 @@ impl Pane {
                     // Le tampon repart au fil de lecture au lieu d'être libéré.
                     let _ = self.recycle.send(bytes);
                     self.last_output = Instant::now();
+                    if self.last_input.elapsed().as_secs_f32() > 0.7 {
+                        self.last_own_output = self.last_output;
+                    }
                     self.dirty = true;
                 }
                 Msg::Eof => {
@@ -840,6 +851,14 @@ impl Pane {
         self.lines_text(Line(0), Line(rows - 1))
     }
 
+    /// Bas de l'écran utile : de quelques lignes au-dessus du curseur jusqu'en bas
+    /// (là où un agent montre qu'il travaille, au-dessus de sa zone de saisie).
+    pub fn near_cursor_text(&self, above: i32) -> String {
+        let rows = self.term.screen_lines() as i32;
+        let cur = self.term.grid().cursor.point.line.0;
+        self.lines_text(Line((cur - above).clamp(0, rows - 1)), Line(rows - 1))
+    }
+
     /// Dernières lignes de l'écran (pour la restauration de session).
     pub fn tail_text(&self, max_lines: usize) -> String {
         let grid = self.term.grid();
@@ -950,6 +969,7 @@ impl Pane {
         }
         let _ = self.writer.write_all(bytes);
         let _ = self.writer.flush();
+        self.last_input = Instant::now();
         // La ligne va changer : on attend le prochain rapport du shell.
         self.cmdline = None;
         self.term.scroll_display(Scroll::Bottom);
@@ -963,6 +983,7 @@ impl Pane {
         }
         let _ = self.writer.write_all(bytes);
         let _ = self.writer.flush();
+        self.last_input = Instant::now();
     }
 
     /// Réinitialisation complète (RIS) puis rafraîchissement du shell.

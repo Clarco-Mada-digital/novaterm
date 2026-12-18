@@ -111,9 +111,47 @@ pub fn detect(screen: &str) -> Option<Question> {
     is_question(last).then(|| Question { text: last.to_string(), choices: Vec::new() })
 }
 
+/// L'agent montre-t-il qu'il travaille ? Indicateurs des agents connus :
+/// - Claude Code, Codex : « (12s · esc to interrupt) », « Working (3s • esc to interrupt) » ;
+/// - Gemini CLI : « (esc to cancel, 12s) » ;
+/// - titre du terminal animé (symbole braille ⠋⠙⠹…), comme Claude Code au travail.
+///
+/// `bottom` : bas de l'écran (l'indicateur est sous la réponse, au-dessus de la saisie).
+pub fn working(bottom: &str, title: &str) -> bool {
+    if title.trim_start().chars().next().is_some_and(|c| ('\u{2801}'..='\u{28FF}').contains(&c)) {
+        return true;
+    }
+    bottom.lines().any(|line| {
+        let l = line.to_lowercase();
+        if l.contains("esc to interrupt") || l.contains("ctrl+c to interrupt") || l.contains("esc to stop") {
+            return true;
+        }
+        // « esc to cancel » seul est aussi l'aide d'une demande d'autorisation :
+        // il faut le compteur de secondes de Gemini (« esc to cancel, 12s »).
+        l.find("esc to cancel").is_some_and(|i| {
+            let rest = l[i + "esc to cancel".len()..].trim_start_matches([',', ' ']);
+            rest.chars().next().is_some_and(|c| c.is_ascii_digit()) && rest.trim_start_matches(|c: char| c.is_ascii_digit()).starts_with('s')
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn working_markers() {
+        // Claude Code au travail, puis au repos.
+        assert!(working("✻ Pondering… (12s · ↑ 1.2k tokens · esc to interrupt)\n╭──╮\n│ > │\n", "✳ Claude Code"));
+        assert!(!working("╭──╮\n│ > │\n╰──╯\n  ? for shortcuts", "✳ Claude Code"));
+        assert!(working("", "⠐ Fix the parser"));
+        // Codex et Gemini.
+        assert!(working("• Working (5s • esc to interrupt)", ""));
+        assert!(working("⠏ Thinking about it (esc to cancel, 23s)", ""));
+        // Demande d'autorisation : « Esc to cancel » sans compteur n'est pas du travail.
+        assert!(!working("Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel · Tab to amend", ""));
+        assert!(!working("Done.", "zsh"));
+    }
 
     #[test]
     fn claude_permission() {

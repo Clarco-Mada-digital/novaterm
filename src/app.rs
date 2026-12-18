@@ -3753,12 +3753,14 @@ impl NovaApp {
                         if self.tabs[i].broadcast {
                             text.insert_str(0, "📡 ");
                         }
-                        let (badge, badge_color) = match self.tabs[i].activity {
+                        // Un agent de l'onglet attend une réponse : « ? » prime sur le reste.
+                        let asking = self.config.dev_mode && !self.dev_no_agents() && self.tabs[i].tree.leaves().iter().any(|id| self.dev_pane_asking(*id));
+                        let (badge, badge_color) = if asking { ("? ", rgb(self.theme.ansi[3])) } else { match self.tabs[i].activity {
                             Some(Some(true)) => ("✔ ", rgb(self.theme.ansi[2])),
                             Some(Some(false)) => ("✖ ", rgb(self.theme.ansi[1])),
                             Some(None) => ("● ", accent),
                             None => ("", fg),
-                        };
+                        } };
                         let mut job = egui::text::LayoutJob::default();
                         let font = egui::TextStyle::Button.resolve(ui.style());
                         if !badge.is_empty() {
